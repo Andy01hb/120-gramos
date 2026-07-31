@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { applyStatsDelta, firestoreForDirectCalls } from '../../functions/src/aggregateOrderStats';
-import { db, resetEmulatorData } from '../helpers/callable';
+import { applyStatsDelta } from '../../functions/src/aggregateOrderStats';
+import { db, functionsDb, resetEmulatorData } from '../helpers/callable';
 
 const statsRef = (dateKey: string) => db().doc(`stats/daily-${dateKey}`);
 
@@ -103,7 +103,7 @@ describe('aggregateOrderStats', () => {
     // No se usa db() (la copia raíz de firebase-admin): applyStatsDelta usa
     // internamente el FieldValue de la copia de functions/, que solo
     // serializa contra una instancia de Firestore de esa misma copia.
-    const firestore = firestoreForDirectCalls();
+    const firestore = functionsDb();
     await applyStatsDelta(eventId, DAY, delta, firestore);
     await applyStatsDelta(eventId, DAY, delta, firestore); // reintento del mismo evento
 

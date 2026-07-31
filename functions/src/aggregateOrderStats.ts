@@ -26,9 +26,9 @@ const MARKER_TTL_DAYS = 30;
  * FieldValue.serverTimestamp son sentinelas que @google-cloud/firestore solo
  * reconoce si nacieron de su MISMA copia del paquete; una instancia de
  * Firestore de la copia de la raíz no sabe serializar un sentinel construido
- * con el FieldValue de esta copia. Por eso existe firestoreForDirectCalls
- * más abajo: da una instancia nacida de esta misma copia, para pruebas que
- * llaman a esta función sin pasar por el trigger real.
+ * con el FieldValue de esta copia. Los tests que llaman a esta función
+ * directamente (sin pasar por el trigger real) usan functionsDb() de
+ * tests/helpers/callable.ts, que da una instancia nacida de esta misma copia.
  */
 export async function applyStatsDelta(
   eventId: string,
@@ -69,20 +69,6 @@ export async function applyStatsDelta(
     // y los increments funcionan igual sobre campos inexistentes.
     tx.set(statsRef, update, { merge: true });
   });
-}
-
-/**
- * Instancia de Firestore nacida de la copia de firebase-admin de functions/,
- * para pruebas que invocan applyStatsDelta directamente (sin pasar por el
- * trigger real, que ya usa admin.firestore() de esta misma copia). Ver la
- * nota en applyStatsDelta sobre por qué db() de tests/helpers/callable.ts no
- * sirve para esto.
- */
-export function firestoreForDirectCalls(): Firestore {
-  if (!admin.apps.length) {
-    admin.initializeApp({ projectId: 'gramos-app-test' });
-  }
-  return admin.firestore();
 }
 
 /**
