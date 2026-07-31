@@ -2342,12 +2342,23 @@ describe('createCounterOrder', () => {
       .rejects.toSatisfy((e: unknown) => errorCode(e) === 'invalid-argument');
   });
 
-  it('el precio lo pone el servidor, no el cliente', async () => {
-    const res = await employee.call<{ orderId: string }>('createCounterOrder', {
+  it('rechaza un precio manipulado por el cliente y no crea el pedido', async () => {
+    // validateOrderItems NO recalcula en silencio: compara contra el menú y
+    // rechaza si difiere. Es lo correcto en un camino de pago — recalcular
+    // callado cobraría un precio que el cliente nunca vio si el menú cambió
+    // entre que lo cargó y envió el pedido.
+    await expect(employee.call('createCounterOrder', {
       ...cashOrder,
       items: [{ productId: 'cafe', name: 'Café', quantity: 2, unitPrice: 1, selections: [] }],
-    });
-    // validateOrderItems recalcula contra el menú: 2 × 50, no 2 × 1.
+    })).rejects.toSatisfy((e: unknown) => errorCode(e) === 'invalid-argument');
+
+    // Un rechazo que igual dejara una orden a medias sería peor que aceptar
+    // el precio malo.
+    expect((await db().collection('orders').get()).empty).toBe(true);
+  });
+
+  it('con el precio correcto del menú, sí crea el pedido con el subtotal del servidor', async () => {
+    const res = await employee.call<{ orderId: string }>('createCounterOrder', cashOrder);
     expect((await db().doc(`orders/${res.orderId}`).get()).data()?.subtotal).toBe(100);
   });
 });
