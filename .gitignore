@@ -44,3 +44,9 @@ yarn-error.*
 
 # Espacio de trabajo de subagent-driven-development (scratch)
 .superpowers/
+
+# Emuladores de Firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+firebase-export-*/
