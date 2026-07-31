@@ -265,9 +265,86 @@ El objetivo no se da por terminado hasta que estas suites pasen y su salida qued
 18. Un pedido creado a las 19:00 hora de México cae en el día correcto, no en el siguiente.
 19. La función de reconciliación corrige un documento de stats manipulado a mano.
 
+**Contención de crecimiento y latencia** (derivados de la sección 12):
+
+20. Política TTL activa sobre `expiresAt` en los marcadores de idempotencia (30 días) y en los eventos de auditoría (18 meses), verificada contra el proyecto.
+21. `minInstances: 1` configurado en `advanceOrderStatus` y `createCounterOrder`, con la latencia del primer cobro del día medida y registrada.
+22. Ninguna consulta de O1 requiere un índice que no exista ya en `firestore.indexes.json`.
+
 **UI** — recorrido manual con las tres cuentas contra la lista de comprobaciones escrita antes de ejecutarla: navegación visible por rol, aterrizaje correcto tras login, acceso por URL directa a una pantalla solo-dueña, y comportamiento sin conexión.
 
-## 11. Fuera de alcance
+## 11. Justificación de seguridad
+
+Una afirmación de seguridad sin modelo de amenaza no es una afirmación, es una opinión. Este es el modelo.
+
+### Adversarios dentro del modelo
+
+**A1 — Empleado con credenciales válidas y consola del navegador abierta.** Es el adversario principal y el que motiva todo O1. Tiene un token legítimo, puede escribir cualquier consulta a Firestore, invocar cualquier callable con cualquier argumento y leer el bundle de JavaScript completo. Los guards de navegación no lo detienen y el spec no pretende que lo hagan.
+
+*Control:* la regla de `orders` se evalúa por documento devuelto, así que ninguna consulta que construya le devuelve pedidos fuera de los cuatro estados activos. `allow write: if false` le quita toda escritura directa. `stats/*` y `config/*` le están negados por regla. Las callables revalidan su rol contra Firestore, no contra el claim.
+
+*Riesgo residual:* ve `subtotal` de los pedidos activos. Es inevitable —lo necesita para cobrar— y es información del momento, no acumulada. La frontera que se defiende es el histórico y los agregados, no el precio del café que está sirviendo.
+
+**A2 — Cliente autenticado que intenta leer pedidos ajenos o ascenderse a admin.** Cuenta de auto-registro, trivial de obtener.
+
+*Control:* la regla de `orders` solo le concede documentos con `resource.data.userId == request.auth.uid`. La regla de `users` prohíbe que `role` aparezca en `affectedKeys()` de una actualización propia. El rol solo cambia por callable admin-only, que corre con el Admin SDK y por tanto no pasa por las reglas.
+
+*Riesgo residual:* ninguno identificado en esta superficie. Los criterios 6 y 7 de la sección 10 lo prueban en ambos sentidos.
+
+**A3 — Ex-empleado con un token todavía vivo.** El caso que la arquitectura de claims introduce y que hay que mirar de frente: un claim vive en el token hasta una hora.
+
+*Control:* `setUserRole` llama `revokeRefreshTokens`, y toda mutación pasa por callable que lee el rol autoritativo de Firestore en ese instante. Por eso **no puede actuar**: ni avanzar pedidos, ni cobrar, ni cancelar.
+
+*Riesgo residual, explícito:* durante esa ventana **puede seguir leyendo** los pedidos activos, porque las lecturas sí se resuelven contra el claim. Es una decisión consciente: pagar esa ventana de lectura a cambio de eliminar una lectura facturada por evaluación de regla. Si algún día resulta inaceptable, el remedio conocido es mover la lectura de `orders` a callable, sacrificando el tiempo real.
+
+**A4 — Tercero sin cuenta que invoca las Cloud Functions directamente.** Las URLs de las callables son deducibles y `clipWebhook` es un endpoint HTTP público.
+
+*Control actual:* toda callable exige `request.auth` y aborta antes de tocar Firestore. `clipWebhook` nunca confía en su payload: re-consulta a Clip.
+
+*Hueco declarado:* **App Check no está implementado.** Lo verifiqué: no hay rastro de `app-check` en el cliente ni en `package.json`. Sin él, cualquiera puede inundar de invocaciones las funciones. Fallan rápido y no filtran datos, pero cuestan invocaciones y pueden degradar el servicio. **Este spec no puede afirmar que esa superficie esté cerrada.** App Check está en `GO-LIVE.md` como pendiente y es candidato natural a un O5; lo dejo nombrado como riesgo aceptado a sabiendas, no resuelto por omisión.
+
+### Fuera del modelo de amenaza
+
+Dueña maliciosa, compromiso de la consola de Firebase, y acceso físico a un dispositivo con sesión abierta. Ninguno se defiende aquí, y decirlo es parte de la justificación.
+
+### Por qué la frontera es estructural y no configurable
+
+El argumento de fondo: **un dato solo se puede ocultar si no hace falta para calcular lo que sí se muestra.** Hoy las cifras de venta se derivan en el cliente de los mismos documentos que el empleado necesita leer para trabajar; mientras eso sea así, ninguna regla puede ocultárselas. El documento agregado de la sección 6 no es principalmente una optimización: es lo que hace que la frontera de seguridad sea *expresable*. Sin él, O1 no es implementable con reglas.
+
+## 12. Justificación de escalabilidad
+
+Modelo con **300 pedidos/día en pico, 3 empleados y 1 dueña**. Es una suposición explícita; si tu volumen real difiere mucho, las conclusiones cualitativas se mantienen pero los números hay que rehacerlos.
+
+### Dashboard: el cambio de orden de magnitud
+
+`useDashboardStats` con periodo mensual consulta hoy todos los pedidos pagados del mes: ~9,000 documentos por carga. Con la dueña abriendo el dashboard 20 veces al día son ~180,000 lecturas diarias. Después: 1 documento para "hoy", 31 para el mes, ~620 lecturas diarias. Tres órdenes de magnitud.
+
+Seré honesto con la parte del dinero: a este volumen el costo en pesos es de centavos en cualquiera de los tramos de precio de Firestore. **El argumento no es el costo.** Es que hoy esos 9,000 documentos —con su arreglo `items` dentro— viajan por la red hasta el teléfono de la dueña en cada carga: del orden de 10–18 MB sobre datos móviles, con el `onSnapshot` manteniéndolo vivo. Eso es latencia y plan de datos, y crece linealmente con el negocio hasta volverse inusable mucho antes de volverse caro.
+
+### Lecturas por evaluación de regla
+
+Cada `get()` dentro de `firestore.rules` es una lectura facturada, y Firestore impone un tope duro de 10 accesos a documentos por petición de documento único y 20 por consulta. El `isAdmin()` actual gasta uno de esos accesos en cada evaluación. Resolver el rol por claim lo baja a cero y libera todo ese presupuesto para reglas futuras. Es el tipo de límite que no molesta hasta que una regla nueva lo cruza y rompe consultas en producción sin aviso.
+
+### Índices
+
+Verifiqué `firestore.indexes.json`: el índice `(status ASC, createdAt DESC)` ya existe y es exactamente el que usa la consulta de pedidos activos del empleado, con `where('status','in',[...]) + orderBy('createdAt','desc')`. **O1 no requiere ningún índice nuevo.** El `in` con cuatro estados se resuelve como cuatro consultas indexadas en paralelo, coste proporcional a los resultados, no a la colección.
+
+### Listeners en tiempo real
+
+Cuatro dispositivos con un `onSnapshot` sobre pedidos activos. Los activos son decenas, no miles, porque los pedidos salen del conjunto al completarse. El costo del listener es proporcional al conjunto vivo, no al histórico: esta consulta no se degrada con la antigüedad del negocio. Es la propiedad que hay que preservar y por eso el filtro por estado no es negociable.
+
+### Crecimiento sin límite: dos fugas que hay que tapar
+
+Encontradas al escribir esta sección, ambas ausentes del diseño original:
+
+1. **Marcadores de idempotencia.** Un documento por evento de trigger, ~1,200 al día, ~438,000 al año, que no se lee nunca después de su escritura. Necesitan una política **TTL de Firestore sobre un campo `expiresAt` a 30 días** — muy por encima de cualquier ventana de reintento, que se mide en minutos.
+2. **Eventos de auditoría.** ~4 por pedido, sin límite superior. Viven en subcolección, así que no pesan sobre ninguna consulta de pedidos, pero el almacenamiento sí crece. Retención propuesta: **18 meses**, también por TTL.
+
+### Arranques en frío
+
+`advanceOrderStatus` y `createCounterOrder` están en el camino crítico de un cliente esperando en el mostrador. Un arranque en frío de una función de segunda generación con el SDK de Firebase ronda 1–3 segundos, que en una fila es perceptible y en un cobro es peor. Propongo `minInstances: 1` en esas dos, y dejar el resto a cero. Tiene un costo mensual fijo pequeño y es el único gasto deliberado que introduce O1.
+
+## 13. Fuera de alcance
 
 - Pagos delegados con onboarding OAuth (O2).
 - Responsive del panel web (O3). La navegación se refactoriza aquí, pero sin cambiar breakpoints ni layout.
