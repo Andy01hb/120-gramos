@@ -1,6 +1,9 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type UserRole = 'customer' | 'admin';
+export type UserRole = 'customer' | 'employee' | 'admin';
+
+/** Roles que pueden entrar al panel. */
+export type StaffRole = Extract<UserRole, 'employee' | 'admin'>;
 
 export interface AppUser {
   uid: string;
@@ -123,4 +126,25 @@ export interface StandSettings {
   location?: string;
   closedMessage?: string;
   updatedAt?: Timestamp | Date;
+}
+
+// ── Auditoría de pedidos ──────────────────────────────────────────────────────
+export interface OrderEvent {
+  at: Timestamp | Date;
+  by: string;          // uid de quien actuó
+  byName: string;      // nombre al momento del evento
+  from: OrderStatus;
+  to: OrderStatus;
+  reason?: string;     // obligatorio en cancelaciones
+  expiresAt: Timestamp | Date;
+}
+
+// ── Agregados diarios ─────────────────────────────────────────────────────────
+export interface DailyStats {
+  date: string;        // YYYY-MM-DD en America/Mexico_City
+  totalOrders: number;
+  totalRevenue: number;
+  byStatus: Partial<Record<OrderStatus, number>>;
+  byPaymentMethod: Partial<Record<PaymentMethod, number>>;
+  updatedAt: Timestamp | Date;
 }
