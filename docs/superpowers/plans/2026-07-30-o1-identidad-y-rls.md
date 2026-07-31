@@ -1776,7 +1776,7 @@ npm --prefix functions run build
 Reiniciar `npm run emulators`, luego:
 
 Run: `npx vitest run tests/functions/advanceOrderStatus.test.ts`
-Expected: **12 passed**.
+Expected: **11 passed**.
 
 - [ ] **Step 9: Commit**
 
