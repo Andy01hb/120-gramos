@@ -145,7 +145,13 @@ En el objeto `scripts`, junto a los existentes:
 "test:watch": "vitest"
 ```
 
-- [ ] **Step 4: Crear `vitest.config.ts`**
+- [ ] **Step 4: Crear `vitest.config.mts`**
+
+Extensión `.mts`, no `.ts`: el `package.json` de la raíz no declara
+`"type": "module"` —y no debe hacerlo, porque cambiaría la semántica de módulos
+de todo el proyecto y arriesga el bundler Metro de Expo—, así que un
+`vitest.config.ts` con sintaxis ESM se carga como CommonJS y Vite emite un aviso
+en cada corrida. `.mts` lo carga como ESM nativo sin tocar nada más.
 
 ```ts
 import { defineConfig } from 'vitest/config';
