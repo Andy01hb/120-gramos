@@ -1,11 +1,11 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Admin gate via custom claim (set by the syncAdminClaim function + initial seed).
-    // Storage→Firestore cross-service lookups proved unreliable in this project,
-    // so we read the claim straight from the auth token.
+    // Durante la migración se aceptan los dos claims. El legado `admin` se
+    // retira en el paso 6 del despliegue, junto con el de firestore.rules.
     function isAdmin() {
-      return request.auth != null && request.auth.token.admin == true;
+      return request.auth != null &&
+        (request.auth.token.role == 'admin' || request.auth.token.admin == true);
     }
 
     match /menu/{fileName} {
