@@ -43,9 +43,14 @@ function RootGuard() {
       if (inAdmin) router.replace('/login');
       return;
     }
-    if (user.role === 'admin' && !inAdmin && !previewMode) {
-      takePostLoginRedirect(); // discard any stale guest redirect
-      router.replace('/(admin)');
+    // El personal vive en el panel. La dueña aterriza en el dashboard; el
+    // empleado en la cola de pedidos, que es su pantalla de trabajo.
+    // Sin esta rama un empleado no entraría en ningún caso y se quedaría
+    // flotando en la ruta donde estuviera.
+    const isStaff = user.role === 'admin' || user.role === 'employee';
+    if (isStaff && !inAdmin && !previewMode) {
+      takePostLoginRedirect(); // descarta cualquier redirección de invitado
+      router.replace(user.role === 'admin' ? '/(admin)' : '/(admin)/orders');
       return;
     }
     if (user.role === 'customer' && !inCustomer) {

@@ -9,6 +9,7 @@ import { useStand } from '../../contexts/StandContext';
 import { useAdminOrders } from '../../hooks/useAdminOrders';
 import { setStandOpen, updateOrderStatus } from '../../lib/firestore';
 import { OrderCard } from '../../components/admin/OrderCard';
+import { RoleGuard } from '../../components/admin/RoleGuard';
 import { Colors } from '../../constants/colors';
 
 const PERIODS: { key: StatPeriod; label: string }[] = [
@@ -36,7 +37,7 @@ function KpiCard({ label, value, sub, accent = Colors.primary, onPress }: KpiCar
   );
 }
 
-export default function DashboardScreen() {
+function DashboardScreen() {
   const [period, setPeriod] = useState<StatPeriod>('today');
   const { stats, loading } = useDashboardStats(period);
   const { items } = useMenu();
@@ -171,6 +172,14 @@ export default function DashboardScreen() {
 
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <DashboardScreen />
+    </RoleGuard>
   );
 }
 

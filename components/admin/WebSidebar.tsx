@@ -3,28 +3,14 @@ import { useRouter, useSegments } from 'expo-router';
 import { useStand } from '../../contexts/StandContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { Colors } from '../../constants/colors';
-
-interface NavItem {
-  label: string;
-  icon: string;
-  href: '/(admin)' | '/(admin)/orders' | '/(admin)/pos' | '/(admin)/stand' | '/(admin)/menu-mgmt' | '/(admin)/profile';
-  segment: string;
-}
-
-const NAV: NavItem[] = [
-  { label: 'Dashboard',  icon: '◈', href: '/(admin)',            segment: 'index'     },
-  { label: 'Pedidos',    icon: '◷', href: '/(admin)/orders',     segment: 'orders'    },
-  { label: 'Caja',       icon: '▭', href: '/(admin)/pos',        segment: 'pos'       },
-  { label: 'Stand',      icon: '⬡', href: '/(admin)/stand',      segment: 'stand'     },
-  { label: 'Menú',       icon: '≡', href: '/(admin)/menu-mgmt',  segment: 'menu-mgmt' },
-  { label: 'Perfil',     icon: '○', href: '/(admin)/profile',    segment: 'profile'   },
-];
+import { navFor } from '../../lib/adminNav';
 
 export function WebSidebar() {
   const router = useRouter();
   const segments = useSegments();
   const { isOpen } = useStand();
-  const { user, logout } = useAuth();
+  const { user, logout, isAdmin } = useAuth();
+  const nav = navFor(isAdmin ? 'admin' : 'employee');
 
   const activeSegment = segments[segments.length - 1] ?? 'index';
 
@@ -46,9 +32,9 @@ export function WebSidebar() {
 
       {/* Nav */}
       <View style={styles.nav}>
-        {NAV.map(item => {
-          const isActive = activeSegment === item.segment ||
-            (item.segment === 'index' && activeSegment === '(admin)');
+        {nav.map(item => {
+          const isActive = activeSegment === item.name ||
+            (item.name === 'index' && activeSegment === '(admin)');
           return (
             <TouchableOpacity
               key={item.href}

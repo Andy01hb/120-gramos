@@ -9,6 +9,7 @@ import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { app, db } from '../../lib/firebase';
 import { useMenu } from '../../hooks/useMenu';
 import { useCategories } from '../../hooks/useCategories';
+import { RoleGuard } from '../../components/admin/RoleGuard';
 import { Colors } from '../../constants/colors';
 import type { MenuItem, ProductOption, OptionType } from '../../types';
 
@@ -425,7 +426,7 @@ function MenuItemCard({ item, categories }: { item: MenuItem; categories: string
   );
 }
 
-export default function MenuMgmtScreen() {
+function MenuMgmtScreen() {
   const { items, loading } = useMenu();
   const categories = useCategories();
   const isWeb = Platform.OS === 'web';
@@ -447,6 +448,14 @@ export default function MenuMgmtScreen() {
         />
       </View>
     </SafeAreaView>
+  );
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <MenuMgmtScreen />
+    </RoleGuard>
   );
 }
 

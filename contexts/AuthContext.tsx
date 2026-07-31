@@ -1,13 +1,17 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut, updateProfile as firebaseUpdateProfile } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
 import { getUser, updateUser } from '../lib/firestore';
-import type { AppUser } from '../types';
+import type { AppUser, UserRole } from '../types';
 
 interface AuthContextValue {
   user: AppUser | null;
   loading: boolean;
   previewMode: boolean;
+  isAdmin: boolean;
+  isEmployee: boolean;
+  isStaff: boolean;
   setPreviewMode: (val: boolean) => void;
   logout: () => Promise<void>;
   updateName: (name: string) => Promise<void>;
@@ -17,6 +21,9 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: true,
   previewMode: false,
+  isAdmin: false,
+  isEmployee: false,
+  isStaff: false,
   setPreviewMode: () => {},
   logout: async () => {},
   updateName: async () => {},
@@ -62,6 +69,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // El claim de rol vive en el ID token hasta una hora. Si el documento del
+  // usuario dice un rol distinto al del token, el token está viejo: lo forzamos.
+  useEffect(() => {
+    if (!user?.uid) return;
+
+    const unsubscribe = onSnapshot(doc(db, 'users', user.uid), async (snap) => {
+      const docRole = (snap.data()?.role as UserRole) ?? 'customer';
+      const current = auth.currentUser;
+      if (!current) return;
+
+      const token = await current.getIdTokenResult();
+      const claimRole = (token.claims.role as UserRole) ?? 'customer';
+
+      if (docRole !== claimRole) {
+        await current.getIdToken(true); // refresco forzado
+      }
+      setUser(prev => (prev && prev.role !== docRole ? { ...prev, role: docRole } : prev));
+    });
+
+    return unsubscribe;
+  }, [user?.uid]);
+
+  const isAdmin = user?.role === 'admin';
+  const isEmployee = user?.role === 'employee';
+  const isStaff = isAdmin || isEmployee;
+
   const logout = async () => {
     setPreviewMode(false);
     await signOut(auth);
@@ -75,7 +108,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, previewMode, setPreviewMode, logout, updateName }}>
+    <AuthContext.Provider value={{ user, loading, previewMode, isAdmin, isEmployee, isStaff, setPreviewMode, logout, updateName }}>
       {children}
     </AuthContext.Provider>
   );
