@@ -3,9 +3,11 @@ import {
   View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet, Platform,
 } from 'react-native';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { getFunctions, httpsCallable } from 'firebase/functions';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { db, auth, app } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
+import {
+  createEmployeeAccount, sendEmployeeSetupEmail, revokeEmployeeAccess,
+  describeCreateAccountError, describeSetupEmailFailed, describeRevokeError,
+} from '../../lib/employeeActions';
 import { RoleGuard } from '../../components/admin/RoleGuard';
 import { Toast } from '../../components/ui/Toast';
 import { Colors } from '../../constants/colors';
@@ -15,6 +17,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function EmployeesScreen() {
   const [employees, setEmployees] = useState<AppUser[]>([]);
+  const [listError, setListError] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -23,7 +26,12 @@ function EmployeesScreen() {
   useEffect(() => {
     const q = query(collection(db, 'users'), where('role', '==', 'employee'));
     return onSnapshot(q, (snap) => {
+      setListError(false);
       setEmployees(snap.docs.map(d => ({ uid: d.id, ...d.data() } as AppUser)));
+    }, () => {
+      // Deja la pantalla utilizable: el alta y el formulario siguen
+      // funcionando aunque la lista no se pueda leer.
+      setListError(true);
     });
   }, []);
 
@@ -40,27 +48,44 @@ function EmployeesScreen() {
     if (!EMAIL_RE.test(cleanEmail)) return notify('El correo no es válido.', 'error');
 
     setBusy(true);
+
+    // Fase 1: el alta en sí. Si falla aquí, la cuenta NO existe y el mensaje
+    // de error de esta fase es correcto tal cual.
     try {
-      const call = httpsCallable<{ name: string; email: string }, { uid: string; email: string }>(
-        getFunctions(app, 'us-central1'), 'createEmployee',
-      );
-      await call({ name: cleanName, email: cleanEmail });
+      await createEmployeeAccount(cleanName, cleanEmail);
+    } catch (err) {
+      notify(describeCreateAccountError(err), 'error');
+      setBusy(false);
+      return;
+    }
 
-      // El Admin SDK solo puede GENERAR un enlace, no enviarlo. Disparar el
-      // correo desde el cliente evita montar un proveedor de correo y, sobre
-      // todo, evita mandar una contraseña temporal por WhatsApp.
-      await sendPasswordResetEmail(auth, cleanEmail);
+    // La cuenta ya existe: el alta se completó. Limpiamos el formulario
+    // aunque el correo (fase 2) todavía pueda fallar — dejarlo lleno
+    // invitaría a reintentar el alta y chocar con un already-exists.
+    setName(''); setEmail('');
 
-      setName(''); setEmail('');
+    // Fase 2: el correo de contraseña. El Admin SDK solo puede GENERAR un
+    // enlace, no enviarlo; dispararlo desde el cliente evita montar un
+    // proveedor de correo y, sobre todo, evita mandar una contraseña
+    // temporal por WhatsApp. Si esta fase falla, la cuenta sigue existiendo:
+    // el mensaje no puede sonar a que el alta falló.
+    try {
+      await sendEmployeeSetupEmail(cleanEmail);
       notify(`Listo. ${cleanName} recibirá un correo para crear su contraseña.`, 'success');
-    } catch (err: any) {
-      const code = String(err?.code ?? '').replace(/^functions\//, '');
-      notify(
-        code === 'already-exists' ? 'Ya existe una cuenta con ese correo.'
-        : code === 'permission-denied' ? 'No tienes permiso para dar de alta empleados.'
-        : 'No se pudo crear la cuenta. Inténtalo de nuevo.',
-        'error',
-      );
+    } catch {
+      notify(describeSetupEmailFailed(cleanName), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResend = async (targetEmail: string, employeeName: string) => {
+    setBusy(true);
+    try {
+      await sendEmployeeSetupEmail(targetEmail);
+      notify(`Se reenvió el correo a ${employeeName}.`, 'success');
+    } catch {
+      notify('No se pudo reenviar el correo. Inténtalo de nuevo.', 'error');
     } finally {
       setBusy(false);
     }
@@ -69,13 +94,10 @@ function EmployeesScreen() {
   const handleRevoke = async (uid: string, employeeName: string) => {
     setBusy(true);
     try {
-      const call = httpsCallable<{ uid: string; role: string }, { ok: true }>(
-        getFunctions(app, 'us-central1'), 'setUserRole',
-      );
-      await call({ uid, role: 'customer' });
+      await revokeEmployeeAccess(uid);
       notify(`${employeeName} ya no tiene acceso al panel.`, 'success');
-    } catch {
-      notify('No se pudo quitar el acceso. Inténtalo de nuevo.', 'error');
+    } catch (err) {
+      notify(describeRevokeError(err), 'error');
     } finally {
       setBusy(false);
     }
@@ -108,16 +130,30 @@ function EmployeesScreen() {
           </TouchableOpacity>
         </View>
 
+        {listError && (
+          <Text style={styles.errorNotice}>
+            No se pudo cargar la lista de empleados. El alta de arriba sigue funcionando.
+          </Text>
+        )}
+
         <FlatList
           data={employees}
           keyExtractor={item => item.uid}
-          ListEmptyComponent={<Text style={styles.empty}>Todavía no hay empleados.</Text>}
+          ListEmptyComponent={
+            listError ? null : <Text style={styles.empty}>Todavía no hay empleados.</Text>
+          }
           renderItem={({ item }) => (
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowName}>{item.name}</Text>
                 <Text style={styles.rowEmail}>{item.email}</Text>
               </View>
+              <TouchableOpacity
+                style={[styles.resendBtn, busy && styles.disabled]}
+                onPress={() => handleResend(item.email, item.name)} disabled={busy}
+              >
+                <Text style={styles.resendText}>Reenviar correo</Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.revokeBtn, busy && styles.disabled]}
                 onPress={() => handleRevoke(item.uid, item.name)} disabled={busy}
@@ -166,10 +202,18 @@ const styles = StyleSheet.create({
   },
   rowName: { fontSize: 15, fontWeight: '700', color: Colors.text },
   rowEmail: { fontSize: 12, color: Colors.textSecondary },
+  resendBtn: {
+    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
+    borderWidth: 1, borderColor: Colors.border,
+  },
+  resendText: { fontSize: 12, color: Colors.text, fontWeight: '700' },
   revokeBtn: {
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
     borderWidth: 1, borderColor: Colors.error,
   },
   revokeText: { fontSize: 12, color: Colors.error, fontWeight: '700' },
   empty: { fontSize: 14, color: Colors.textSecondary, paddingVertical: 24, textAlign: 'center' },
+  errorNotice: {
+    fontSize: 13, color: Colors.error, paddingVertical: 8,
+  },
 });
