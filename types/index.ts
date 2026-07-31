@@ -87,7 +87,21 @@ export type PaymentMethod = 'stripe' | 'clip' | 'cash';
 
 export interface Order {
   id: string;
-  userId: string;
+  /**
+   * Dueño de la cuenta que puede ver este pedido en su historial (regla
+   * `resource.data.userId == request.auth.uid`). `null` en los pedidos de
+   * mostrador: el cliente de mostrador no tiene cuenta, y el uid de quien
+   * cobró NO debe ir aquí (ver `createdBy`) — si lo hiciera, el empleado
+   * "sería dueño" de cada venta que procesa y podría releerlas para
+   * siempre, incluidas las ya `completed`/`cancelled`.
+   */
+  userId: string | null;
+  /**
+   * Uid del empleado o de la dueña que capturó el pedido en caja (POS).
+   * No otorga acceso de lectura por sí solo: no aparece en las reglas de
+   * `orders`. Ausente en pedidos de la app/web, donde el cliente es quien paga.
+   */
+  createdBy?: string;
   userName: string;
   items: OrderItem[];
   subtotal: number;

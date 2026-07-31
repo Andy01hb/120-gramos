@@ -9,7 +9,11 @@ export const notifyOrderReady = onDocumentUpdated('orders/{orderId}', async even
   if (before.status === after.status) return;
   if (after.status !== 'ready') return;
 
-  const userId: string = after.userId;
+  // Los pedidos de mostrador (createCounterOrder) no llevan userId: el
+  // cliente de mostrador no tiene cuenta ni pushToken al que avisarle.
+  const userId: string | null = after.userId ?? null;
+  if (!userId) return;
+
   const orderId: string = event.params.orderId;
   const orderNum = orderId.slice(-4).toUpperCase();
 

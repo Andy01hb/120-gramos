@@ -273,7 +273,7 @@ coincide exactamente con la salida de Vitest).
 
 | # | Criterio | Evidencia puntual |
 |---|---|---|
-| 16 | Generados N pedidos, el documento de stats coincide con un recálculo independiente | `tests/functions/reconcileDailyStats.test.ts`: `'recalcula el día desde cero a partir de los pedidos'` — siembra pedidos con montos y estados dispares y verifica que `recomputeDay()`, que relee `orders` sin depender del estado previo del agregado, produce exactamente los totales calculados a mano a partir de esos mismos pedidos |
+| 16 | Generados N pedidos, el documento de stats coincide con un recálculo independiente | `tests/functions/reconcileDailyStats.test.ts`: `'el documento que dejó el trigger incremental coincide con un recálculo independiente'` — siembra pedidos, deja asentar el trigger `aggregateOrderStats`, lee el documento `stats/daily-*` que ese camino produjo, y lo compara contra `recomputeDay()` sobre los mismos pedidos: son los dos caminos de conteo, comparados entre sí |
 | 17 | El mismo evento disparado dos veces no cuenta doble | `tests/functions/aggregateOrderStats.test.ts`: `'es idempotente: el mismo evento aplicado dos veces no cuenta doble'` |
 | 18 | Un pedido creado a las 19:00 hora de México cae en el día correcto | `tests/functions/aggregateOrderStats.test.ts`: `'un pedido de las 19:00 de México cae en su día, no en el siguiente por UTC'`; unidad de cálculo cubierta también en `tests/unit/mexicoDate.test.ts` |
 | 19 | La función de reconciliación corrige un documento de stats manipulado a mano | `tests/functions/reconcileDailyStats.test.ts`: `'corrige un agregado manipulado a mano'` |

@@ -27,6 +27,3 @@ export const ADMIN_NAV: AdminNavItem[] = [
 export function navFor(role: StaffRole): AdminNavItem[] {
   return ADMIN_NAV.filter(item => role === 'admin' || item.minRole === 'employee');
 }
-
-/** Rutas que solo puede abrir la dueña, incluidas las que no salen en la barra. */
-export const ADMIN_ONLY_ROUTES = ['index', 'stand', 'menu-mgmt', 'employees', 'payments'];

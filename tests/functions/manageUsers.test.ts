@@ -113,7 +113,13 @@ describe('createEmployee y setUserRole', () => {
         .rejects.toSatisfy((e: unknown) => errorCode(e) === 'failed-precondition');
     });
 
-    it('no permite quedarse sin ninguna dueña', async () => {
+    // El nombre anterior de este test ('no permite quedarse sin ninguna
+    // dueña') afirmaba justo lo contrario de lo que prueba: no existe
+    // protección de "último admin" más allá de que la dueña no puede
+    // degradarse a SÍ MISMA (cubierto arriba). Degradar a un segundo admin
+    // que no es quien hace la llamada sí se permite, aunque eso deje a la
+    // cuenta que llama como única dueña.
+    it('degradar a un segundo admin sí se permite (no hay protección de "último admin")', async () => {
       const segunda = await owner.call<{ uid: string }>('createEmployee', {
         name: 'Segunda', email: 'segunda@test.mx',
       });

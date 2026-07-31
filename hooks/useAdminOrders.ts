@@ -33,6 +33,12 @@ export function useAdminOrders(statusFilter?: OrderStatus[], fromDate?: Date) {
       all.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
       setOrders(all);
       setLoading(false);
+    }, () => {
+      // Este es el hook de la cola del empleado: sin este callback, un
+      // permission-denied (p. ej. una consulta que se saliera de
+      // activeStatuses()) queda indistinguible de "sin pedidos activos" —
+      // deja de cargar y la lista se ve vacía en vez de mostrar un error.
+      if (active) setLoading(false);
     });
 
     return () => {

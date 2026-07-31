@@ -134,7 +134,7 @@ Hazlas en **modo prueba** (tarjeta `4242 4242 4242 4242`, fecha futura, CVC `123
 | 14 | Cliente intenta abrir pantallas admin | Bloqueado por RootGuard |
 | 15 | Cliente intenta leer pedidos de otro | Denegado por reglas |
 | 16 | Usuario nuevo no puede auto-asignarse `admin` | Denegado por reglas |
-| 17 | Llamar `createCounterOrder` sin ser admin | `permission-denied` |
+| 17 | Llamar `createCounterOrder` como empleado o dueña → éxito; como cliente o sin sesión → `permission-denied` | Desde la T9, el personal (empleado y dueña) cobra en caja; solo cliente/anónimo son rechazados |
 | 18 | Stand cerrado → cliente no puede ordenar | Botón deshabilitado |
 
 ### Multiplataforma

@@ -132,6 +132,37 @@ describe('aggregateOrderStats', () => {
     expect(expiresAt.toDate().getTime()).toBeGreaterThan(Date.now());
   });
 
+  // I4 del veredicto de rama: antes, un pedido sin createdAt caía a
+  // `new Date(event.time)` y SÍ se contaba aquí, mientras que
+  // reconcileDailyStats filtra con where('createdAt','>=',...) — las
+  // desigualdades de Firestore excluyen documentos sin ese campo — y NO lo
+  // cuenta. A las 03:00 el pedido desaparecía del total: menos dinero que el
+  // que el trigger había registrado. Ahora ambos caminos acuerdan lo mismo:
+  // sin createdAt, no cuenta en ninguno de los dos.
+  it('un pedido pagado sin createdAt no se cuenta (evitaría que la reconciliación lo restara de más)', async () => {
+    const DAY = '2026-07-27';
+    await db().doc('orders/d27-con-fecha').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 60,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash',
+      createdAt: new Date('2026-07-27T18:00:00Z'), // 12:00 México
+    });
+    // Punto de sincronización determinista: cuando este pedido (que sí tiene
+    // createdAt) ya se contó, el trigger del pedido sin createdAt — si fuera
+    // a contarlo — ya tuvo tiempo de sobra para hacerlo también.
+    await waitForStats(DAY, s => s.totalOrders === 1);
+
+    await db().doc('orders/d27-sin-fecha').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 999,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash',
+      // Sin createdAt a propósito.
+    });
+    await new Promise(r => setTimeout(r, 1500)); // deja correr el trigger
+
+    const stats = (await statsRef(DAY).get()).data();
+    expect(stats?.totalOrders).toBe(1); // el pedido sin createdAt no se sumó
+    expect(stats?.totalRevenue).toBe(60);
+  });
+
   // Criterio 18 del spec.
   it('un pedido de las 19:00 de México cae en su día, no en el siguiente por UTC', async () => {
     const DAY = '2026-07-25';

@@ -87,12 +87,18 @@ export const aggregateOrderStats = onDocumentWritten('orders/{orderId}', async (
   if (Object.values(delta).every(v => v === 0)) return; // nada relevante cambió
 
   // El día lo fija createdAt, que nunca cambia: un pedido pertenece a un solo día.
-  // Si faltara (documento a medio escribir), la hora del evento es la mejor guía.
+  // Antes, si faltaba, se usaba la hora del evento como respaldo — pero
+  // reconcileDailyStats filtra con where('createdAt','>=',...), y las
+  // desigualdades de Firestore EXCLUYEN documentos sin ese campo. Un pedido
+  // sin createdAt que este trigger contara desaparecería del total a las
+  // 03:00, en dirección de menos dinero. Ambos caminos deben acordar lo
+  // mismo: sin createdAt, no cuenta.
   const createdAtRaw = (after ?? before)?.createdAt as Timestamp | Date | undefined;
-  const createdAt =
-    createdAtRaw instanceof Timestamp ? createdAtRaw.toDate()
-    : createdAtRaw instanceof Date ? createdAtRaw
-    : new Date(event.time);
+  if (!createdAtRaw) {
+    logger.warn('aggregateOrderStats: pedido sin createdAt, no se cuenta', { orderId: event.params.orderId });
+    return;
+  }
+  const createdAt = createdAtRaw instanceof Timestamp ? createdAtRaw.toDate() : createdAtRaw;
 
   const dateKey = toMexicoDateKey(createdAt);
 

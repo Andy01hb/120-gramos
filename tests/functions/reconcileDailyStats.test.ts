@@ -99,6 +99,31 @@ describe('recomputeDay', () => {
     expect(totals.totalRevenue).toBe(107);
   });
 
+  // Criterio 16 del spec (I3 del veredicto de rama): los tests anteriores
+  // comparan el retorno de recomputeDay contra números calculados a mano,
+  // pero ninguno lee stats/daily-{fecha} — el documento que aggregateOrderStats
+  // (el trigger incremental) realmente dejó. Es decir, ninguno compara los
+  // DOS caminos de conteo entre sí, que es justo lo que pide el criterio.
+  // Este sí: siembra pedidos, deja asentar el trigger, lee su documento, y lo
+  // compara contra un recálculo independiente sobre los mismos pedidos.
+  it('el documento que dejó el trigger incremental coincide con un recálculo independiente', async () => {
+    const DAY = '2026-08-07';
+    const AT_NOON = new Date('2026-08-07T18:00:00Z');
+    await seedOrder('r9', AT_NOON);
+    await seedOrder('r10', AT_NOON, { subtotal: 75, status: 'completed', paymentMethod: 'clip' });
+    await seedOrder('r11', AT_NOON, { paymentStatus: 'pending', status: 'pending_payment' }); // no cuenta
+
+    await waitForTriggerSettled(DAY, 2); // solo r9 y r10 están pagados
+
+    const triggerDoc = (await db().doc(`stats/daily-${DAY}`).get()).data();
+    const recomputed = await recomputeDay(DAY, functionsDb());
+
+    expect(triggerDoc?.totalOrders).toBe(recomputed.totalOrders);
+    expect(triggerDoc?.totalRevenue).toBe(recomputed.totalRevenue);
+    expect(triggerDoc?.byStatus).toEqual(recomputed.byStatus);
+    expect(triggerDoc?.byPaymentMethod).toEqual(recomputed.byPaymentMethod);
+  });
+
   it('sobrescribe los mapas en vez de fusionarlos, para que no queden restos', async () => {
     const DAY = '2026-08-06';
     const AT_NOON = new Date('2026-08-06T18:00:00Z');

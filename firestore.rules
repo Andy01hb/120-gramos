@@ -72,10 +72,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Config solo-admin (serial de Clip, estado de Stripe). A diferencia de
-    // settings/*, NO es de lectura pública.
+    // Config es de lectura de personal (el empleado necesita el serial de la
+    // terminal Clip para cobrar), pero escritura solo de la dueña. A
+    // diferencia de settings/*, NO es de lectura pública.
     match /config/{document} {
-      allow read, write: if isAdmin();
+      allow read: if isStaff();
+      allow write: if isAdmin();
     }
   }
 }

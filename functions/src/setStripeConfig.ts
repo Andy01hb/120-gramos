@@ -21,7 +21,10 @@ export const setStripeConfig = onCall(async (request) => {
   const db = admin.firestore();
   const adminSnap = await db.doc(`users/${request.auth.uid}`).get();
   if (adminSnap.data()?.role !== 'admin') {
-    throw new HttpsError('permission-denied', 'Solo el personal puede configurar pagos');
+    // "Personal" ahora incluye al rol employee (O1); configurar pagos sigue
+    // siendo exclusivo de la dueña, así que el mensaje no puede decir
+    // "personal" sin invitar a confusión.
+    throw new HttpsError('permission-denied', 'Solo la dueña puede configurar pagos');
   }
 
   const { publishableKey, secretKey, webhookSecret, mode } = request.data as Input;

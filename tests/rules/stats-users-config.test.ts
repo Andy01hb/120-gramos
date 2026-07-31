@@ -102,11 +102,20 @@ describe('reglas de stats, users, settings y config', () => {
       await assertSucceeds(updateDoc(doc(asAdmin(env).firestore(), 'settings/stand'), { isOpen: false }));
     });
 
-    // Criterio 4 del spec.
-    it('el empleado NO lee config: ahí vive el serial de Clip y el estado de Stripe', async () => {
+    // Criterio 4 del spec (revisado): el empleado necesita el serial de la
+    // terminal Clip para cobrar en caja, así que config/* es de lectura de
+    // personal. Lo que sigue cerrado para él es la escritura: no puede
+    // cambiar a qué terminal van los cobros ni tocar el estado de Stripe.
+    it('el empleado SÍ lee config (necesita el serial de Clip para cobrar) pero NO escribe', async () => {
       const db = asEmployee(env).firestore();
-      await assertFails(getDoc(doc(db, 'config/clip')));
-      await assertFails(getDoc(doc(db, 'config/stripe')));
+      await assertSucceeds(getDoc(doc(db, 'config/clip')));
+      await assertSucceeds(getDoc(doc(db, 'config/stripe')));
+      await assertFails(updateDoc(doc(db, 'config/clip'), { serialNumberPos: 'HACKED' }));
+    });
+
+    it('el cliente y el invitado NO leen config', async () => {
+      await assertFails(getDoc(doc(asCustomer(env, 'cli1').firestore(), 'config/clip')));
+      await assertFails(getDoc(doc(asGuest(env).firestore(), 'config/clip')));
     });
 
     it('la dueña sí lee y escribe config', async () => {

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import {
   collection, doc, addDoc, deleteDoc, getDoc, getDocs,
@@ -6,7 +7,33 @@ import {
 } from 'firebase/firestore';
 import { makeTestEnv, asAdmin, asCustomer, asEmployee, asGuest, seed } from '../helpers/emulator';
 
-const ACTIVE = ['pending_payment', 'paid', 'preparing', 'ready'];
+// lib/orderActions importa lib/firebase, que exige variables de entorno
+// EXPO_PUBLIC_FIREBASE_* para inicializar la app (ver tests/unit/orderActions.test.ts).
+// Este archivo no llama a ninguna callable, así que la sustituimos igual.
+vi.mock('../../lib/firebase', () => ({ app: {} }));
+
+// Importado, no redeclarado: I2 del veredicto de rama. Antes este archivo
+// tenía su propia copia hardcodeada de la lista, y era la tercera de tres
+// (junto con firestore.rules y functions/src/lib/orderStatus.ts) que podía
+// desincronizarse en silencio.
+import { ACTIVE_STATUSES as ACTIVE } from '../../lib/orderActions';
+
+// I2 del veredicto de rama: activeStatuses() en firestore.rules es la tercera
+// copia independiente de esta lista (junto con lib/orderActions.ts y
+// functions/src/lib/orderStatus.ts, comparadas entre sí en
+// tests/unit/orderActions.test.ts). Leemos el archivo de reglas como texto
+// porque no hay forma de importar una función de un .rules — si alguien
+// agrega un estado activo en las copias de TS y olvida esta, el triángulo se
+// rompe aquí, no en producción con la cola del empleado en blanco.
+describe('sincronía de ACTIVE_STATUSES con firestore.rules', () => {
+  it('activeStatuses() en firestore.rules contiene exactamente ACTIVE_STATUSES', () => {
+    const rulesText = readFileSync('firestore.rules', 'utf8');
+    const match = rulesText.match(/function activeStatuses\(\)\s*{\s*return\s*\[([^\]]*)\]/);
+    if (!match) throw new Error('No se encontró activeStatuses() en firestore.rules');
+    const listed = [...match[1].matchAll(/'([^']*)'/g)].map(m => m[1]);
+    expect(listed).toEqual(ACTIVE);
+  });
+});
 
 /**
  * Escenario compartido. Incluye a propósito un pedido `completed` y uno
@@ -51,13 +78,54 @@ describe('reglas de orders', () => {
       await assertFails(getDoc(doc(db, 'orders/o-cancelled')));
     });
 
-    it('consulta los pedidos activos con el filtro de la app', async () => {
+    // CRÍTICO 1 del veredicto de rama: createCounterOrder.ts escribía
+    // `userId: actor.uid` en los pedidos de mostrador. Como la regla concede
+    // lectura sin restricción de estado a `signedIn() && userId ==
+    // request.auth.uid`, el empleado quedaba dueño para siempre de cada
+    // venta que procesaba — incluidas las ya completed/cancelled — y podía
+    // releer su histórico completo con `where('userId','==',<su uid>)`.
+    // El arreglo separa los dos significados: el pedido de mostrador ahora
+    // lleva `userId: null` y `createdBy: <uid del empleado>`. `createdBy` no
+    // aparece en ninguna condición de la regla, así que por sí solo no
+    // concede nada. Este test fija esa propiedad: si alguien "arregla" esto
+    // en el futuro añadiendo `createdBy == request.auth.uid` a la regla de
+    // lectura (reintroduciendo el mismo agujero bajo otro nombre de campo),
+    // o si createCounterOrder vuelve a escribir el uid del empleado en
+    // `userId`, esta aserción deja de cumplirse.
+    it('NO lee un pedido completado que él mismo procesó en caja (createdBy no es userId)', async () => {
+      await seed(env, async (db) => {
+        await db.doc('orders/o-mostrador-completado').set({
+          userId: null,
+          createdBy: 'emp1',
+          userName: 'Cliente de mostrador',
+          items: [],
+          subtotal: 100,
+          createdAt: new Date(),
+          status: 'completed',
+        });
+      });
+      const db = asEmployee(env).firestore(); // uid por defecto: 'emp1'
+      await assertFails(getDoc(doc(db, 'orders/o-mostrador-completado')));
+      await assertFails(getDocs(query(collection(db, 'orders'), where('createdBy', '==', 'emp1'))));
+    });
+
+    // Criterio 8 del spec: "permitido, y devuelve exactamente los activos".
+    // Antes este test solo comprobaba la primera mitad (assertSucceeds sin
+    // mirar el resultado): una regla que devolviera de más — imposible de
+    // hecho, dado que `list` se evalúa por documento, pero no algo que este
+    // test hubiera notado — habría pasado igual.
+    it('consulta los pedidos activos con el filtro de la app y obtiene exactamente esos', async () => {
       const db = asEmployee(env).firestore();
-      await assertSucceeds(getDocs(query(
+      const snap = await assertSucceeds(getDocs(query(
         collection(db, 'orders'),
         where('status', 'in', ACTIVE),
         orderBy('createdAt', 'desc'),
       )));
+      // o-ajeno también es 'paid' (es de otro cliente, cli2): activo es
+      // activo sin importar de quién sea, por eso entra en el resultado.
+      expect(snap.docs.map(d => d.id).sort()).toEqual(
+        ['o-pending', 'o-paid', 'o-preparing', 'o-ready', 'o-ajeno'].sort(),
+      );
     });
 
     // Criterio 1 del spec.

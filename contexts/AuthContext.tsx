@@ -75,17 +75,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user?.uid) return;
 
     const unsubscribe = onSnapshot(doc(db, 'users', user.uid), async (snap) => {
-      const docRole = (snap.data()?.role as UserRole) ?? 'customer';
-      const current = auth.currentUser;
-      if (!current) return;
+      try {
+        const docRole = (snap.data()?.role as UserRole) ?? 'customer';
+        const current = auth.currentUser;
+        if (!current) return;
 
-      const token = await current.getIdTokenResult();
-      const claimRole = (token.claims.role as UserRole) ?? 'customer';
+        // Este es justo el camino del token revocado que este efecto existe
+        // para manejar: getIdTokenResult() rechaza si el token ya no es
+        // válido. Sin este try/catch, ese rechazo quedaba como una promesa
+        // sin manejar dentro del callback async de onSnapshot.
+        const token = await current.getIdTokenResult();
+        const claimRole = (token.claims.role as UserRole) ?? 'customer';
 
-      if (docRole !== claimRole) {
-        await current.getIdToken(true); // refresco forzado
+        if (docRole !== claimRole) {
+          await current.getIdToken(true); // refresco forzado
+        }
+        setUser(prev => (prev && prev.role !== docRole ? { ...prev, role: docRole } : prev));
+      } catch {
+        // Token revocado o refresco fallido: no hay nada accionable aquí más
+        // que no tumbar el proceso. El próximo evento de auth (o un refresco
+        // manual) reintentará.
       }
-      setUser(prev => (prev && prev.role !== docRole ? { ...prev, role: docRole } : prev));
     });
 
     return unsubscribe;

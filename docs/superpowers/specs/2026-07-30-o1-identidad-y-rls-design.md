@@ -66,7 +66,8 @@ El claim del ID token pasa de `{ admin: true }` a `{ role: 'employee' | 'admin' 
 | `stats/*` (dashboard, ventas) | ❌ | ❌ | ✅ |
 | `settings/*` leer | ✅ (público) | ✅ | ✅ |
 | `settings/*` escribir | ❌ | ❌ | ✅ |
-| `config/*` (serial Clip, Stripe) | ❌ | ❌ | ✅ |
+| `config/*` (serial Clip, Stripe) leer | ❌ | ✅ (necesita el serial de Clip para cobrar) | ✅ |
+| `config/*` (serial Clip, Stripe) escribir | ❌ | ❌ | ✅ |
 | `orders/{id}/events/*` (auditoría) | ❌ | ❌ | ✅ |
 | Alta de usuarios y cambio de roles | ❌ | ❌ | ✅ |
 | Storage `menu/`, `banners/`, `home/` escribir | ❌ | ❌ | ✅ |
@@ -114,7 +115,7 @@ match /users/{userId} {
 }
 ```
 
-`menu/*`, `settings/*` y `config/*` conservan su forma actual, con `isAdmin()` ahora resuelto por claim.
+`menu/*` y `settings/*` conservan su forma actual, con `isAdmin()` ahora resuelto por claim. `config/*` cambia de solo-admin a lectura de personal / escritura de dueña (`allow read: if isStaff(); allow write: if isAdmin();`): el empleado necesita leer el serial de la terminal Clip para cobrar en caja, pero no puede cambiarlo.
 
 **Por qué esto es un RLS real y no un filtro cosmético:** en Firestore las reglas de `list` se evalúan por documento devuelto; si un solo resultado no pasa, la consulta entera se rechaza. Un empleado que consulte `status == 'completed'` no obtiene una lista filtrada, obtiene `permission-denied`. No existe una consulta que el cliente pueda construir para ver lo que la regla le niega. `useAdminOrders` ya consulta por `status`, así que funciona sin cambios para el empleado.
 
@@ -242,7 +243,7 @@ El objetivo no se da por terminado hasta que estas suites pasen y su salida qued
 1. Empleado consulta `orders` con `status == 'completed'` → denegado.
 2. Empleado escribe directo en `orders/{id}` → denegado.
 3. Empleado lee `stats/daily-*` → denegado.
-4. Empleado lee `config/*` → denegado.
+4. Empleado lee `config/*` → permitido (necesita el serial de Clip); empleado escribe `config/*` → denegado.
 5. Empleado lee `orders/{id}/events/*` → denegado.
 6. Cliente lee el pedido de otro usuario → denegado.
 7. Usuario actualiza su propio documento cambiando `role` a `'admin'` → denegado.
@@ -281,7 +282,7 @@ Una afirmación de seguridad sin modelo de amenaza no es una afirmación, es una
 
 **A1 — Empleado con credenciales válidas y consola del navegador abierta.** Es el adversario principal y el que motiva todo O1. Tiene un token legítimo, puede escribir cualquier consulta a Firestore, invocar cualquier callable con cualquier argumento y leer el bundle de JavaScript completo. Los guards de navegación no lo detienen y el spec no pretende que lo hagan.
 
-*Control:* la regla de `orders` se evalúa por documento devuelto, así que ninguna consulta que construya le devuelve pedidos fuera de los cuatro estados activos. `allow write: if false` le quita toda escritura directa. `stats/*` y `config/*` le están negados por regla. Las callables revalidan su rol contra Firestore, no contra el claim.
+*Control:* la regla de `orders` se evalúa por documento devuelto, así que ninguna consulta que construya le devuelve pedidos fuera de los cuatro estados activos. `allow write: if false` le quita toda escritura directa. `stats/*` le está negado por regla; `config/*` le concede lectura (necesita el serial de Clip para cobrar) pero no escritura. Los pedidos de mostrador que él mismo cobra llevan `userId: null` y `createdBy: <su uid>` — `createdBy` no participa en ninguna condición de lectura, así que procesar una venta no lo vuelve "dueño" de ella ante la regla. Las callables revalidan su rol contra Firestore, no contra el claim.
 
 *Riesgo residual:* ve `subtotal` de los pedidos activos. Es inevitable —lo necesita para cobrar— y es información del momento, no acumulada. La frontera que se defiende es el histórico y los agregados, no el precio del café que está sirviendo.
 

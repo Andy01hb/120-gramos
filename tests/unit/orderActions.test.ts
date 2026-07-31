@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../lib/firebase', () => ({ app: {} }));
 
 import { describeOrderError, ACTIVE_STATUSES } from '../../lib/orderActions';
+import { ACTIVE_STATUSES as ACTIVE_STATUSES_FUNCTIONS } from '../../functions/src/lib/orderStatus';
 
 const fnError = (code: string, message = '') => Object.assign(new Error(message), { code });
 
@@ -46,5 +47,17 @@ describe('describeOrderError', () => {
 describe('ACTIVE_STATUSES del cliente', () => {
   it('coincide con el orden que esperan las reglas de Firestore', () => {
     expect(ACTIVE_STATUSES).toEqual(['pending_payment', 'paid', 'preparing', 'ready']);
+  });
+
+  // Cierra el triángulo cliente / functions / firestore.rules: hay tres copias
+  // independientes de esta lista (lib/orderActions.ts, functions/src/lib/
+  // orderStatus.ts y activeStatuses() en firestore.rules). Si alguien agrega
+  // un estado activo aquí y en functions pero olvida las reglas, esta
+  // aserción no lo detecta por sí sola, pero junto con
+  // 'activeStatuses() de firestore.rules' (tests/rules/orders.test.ts) cierra
+  // el triángulo completo: cualquier desincronización entre las tres copias
+  // hace fallar al menos una de las dos.
+  it('coincide exactamente con ACTIVE_STATUSES de functions/src/lib/orderStatus', () => {
+    expect(ACTIVE_STATUSES).toEqual(ACTIVE_STATUSES_FUNCTIONS);
   });
 });

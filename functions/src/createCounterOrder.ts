@@ -44,7 +44,15 @@ export const createCounterOrder = onCall({ secrets: [clipAuthToken], minInstance
   const orderRef = db.collection('orders').doc();
   const orderId = orderRef.id;
   const baseOrder = {
-    userId: actor.uid,
+    // Sin userId: el cliente de mostrador no tiene cuenta. NO poner aquí el
+    // uid de quien cobra (createdBy) — eso convertiría cada venta procesada
+    // en "propia" bajo la regla `userId == request.auth.uid`, dándole al
+    // empleado acceso permanente a su histórico completo, incluidos los
+    // pedidos ya completed/cancelled.
+    userId: null,
+    // Quién capturó el pedido en caja. Es auditoría de operación, no de
+    // propiedad: no aparece en ninguna condición de lectura de las reglas.
+    createdBy: actor.uid,
     userName: name,
     items,
     subtotal,

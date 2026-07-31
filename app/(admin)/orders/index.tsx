@@ -212,6 +212,11 @@ function DoneOrdersPane({ today, active, isWeb, onCountChange }: {
 
 export default function AdminOrdersScreen() {
   const { isAdmin } = useAuth();
+  // El toggle escribe settings/stand, que la regla solo permite a isAdmin().
+  // Sin este guard, el empleado lo toca y la escritura se rechaza en
+  // silencio: el catch de handleStandToggle usa Alert.alert, que en
+  // react-native-web es un no-op (ver la nota en pos.tsx). Coherente con la
+  // matriz de la sección 3 del spec: solo la dueña abre/cierra el stand.
   const [tab, setTab] = useState<Tab>('active');
   const today = useMemo(() => startOfToday(), []);
   // El empleado no tiene pestaña de completados: la regla de Firestore le
@@ -259,16 +264,18 @@ export default function AdminOrdersScreen() {
     <SafeAreaView style={styles.safe}>
       <View style={[styles.header, isWeb && styles.headerWeb]}>
         <Text style={styles.title}>Pedidos</Text>
-        <TouchableOpacity
-          style={[styles.standToggle, isOpen ? styles.standOpen : styles.standClosed]}
-          onPress={handleStandToggle}
-          disabled={toggling}
-        >
-          <View style={[styles.dot, { backgroundColor: isOpen ? Colors.success : Colors.error }]} />
-          <Text style={[styles.standText, { color: isOpen ? Colors.success : Colors.error }]}>
-            {isOpen ? 'ABIERTO' : 'CERRADO'}
-          </Text>
-        </TouchableOpacity>
+        {isAdmin && (
+          <TouchableOpacity
+            style={[styles.standToggle, isOpen ? styles.standOpen : styles.standClosed]}
+            onPress={handleStandToggle}
+            disabled={toggling}
+          >
+            <View style={[styles.dot, { backgroundColor: isOpen ? Colors.success : Colors.error }]} />
+            <Text style={[styles.standText, { color: isOpen ? Colors.success : Colors.error }]}>
+              {isOpen ? 'ABIERTO' : 'CERRADO'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <View style={[styles.tabs, isWeb && styles.tabsWeb]}>

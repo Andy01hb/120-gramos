@@ -40,6 +40,19 @@ describe('createCounterOrder', () => {
     });
   });
 
+  // CRÍTICO 1 del veredicto de rama: el pedido de mostrador NO debe llevar
+  // el uid de quien cobra en `userId` (regla `userId == request.auth.uid`
+  // le daría al empleado acceso permanente a esa venta, incluso ya
+  // completed/cancelled). Quien cobró va solo en `createdBy`, que ninguna
+  // regla de lectura consulta. Si esto se revierte a `userId: actor.uid`,
+  // esta aserción falla de inmediato.
+  it('el pedido de mostrador no lleva el uid del empleado en userId, solo en createdBy', async () => {
+    const res = await employee.call<{ orderId: string }>('createCounterOrder', cashOrder);
+    const order = await db().doc(`orders/${res.orderId}`).get();
+    expect(order.data()?.userId).toBeNull();
+    expect(order.data()?.createdBy).toBe(employee.uid);
+  });
+
   it('la dueña sigue pudiendo cobrar', async () => {
     const res = await owner.call<{ orderId: string }>('createCounterOrder', cashOrder);
     expect((await db().doc(`orders/${res.orderId}`).get()).exists).toBe(true);
