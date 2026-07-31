@@ -3493,7 +3493,17 @@ Sustituyendo `AdminDashboardScreen` por el nombre real del componente de cada ar
 - [ ] **Step 12: Verificar la compilación de tipos**
 
 Run: `npx tsc --noEmit`
-Expected: sin errores. Aquí deben desaparecer los errores que anotaste en la Tarea 2, Step 8.
+
+**Línea base medida al terminar la Tarea 2: 20 errores preexistentes**, ninguno
+relacionado con roles. Se reparten así: 16 en `constants/menu-seed.ts`, y uno en
+cada uno de `lib/firebase.ts`, `components/StripeWrapper.tsx`, `app/_layout.tsx`
+y `app/(customer)/menu/[id].tsx`.
+
+Expected: **exactamente esos mismos 20 errores, ni uno más**. No los arregles:
+son deuda previa a O1 y arreglarlos aquí mezclaría dos cosas distintas en el
+mismo cambio. Lo que esta tarea no puede hacer es *añadir* errores nuevos, y en
+particular no puede dejar ninguno en los archivos que toca. Compara el listado
+contra la línea base de arriba y reporta cualquier diferencia.
 
 - [ ] **Step 13: Correr la suite unitaria**
 
@@ -3741,7 +3751,14 @@ import { advanceOrder, cancelOrder, describeOrderError } from '../../../lib/orde
 - [ ] **Step 7: Verificar tipos y suite unitaria**
 
 Run: `npx tsc --noEmit && npx vitest run tests/unit/`
-Expected: sin errores de tipos, todo en verde.
+Expected: los **20 errores preexistentes** de la línea base (16 en
+`constants/menu-seed.ts`, uno en cada uno de `lib/firebase.ts`,
+`components/StripeWrapper.tsx`, `app/_layout.tsx` y
+`app/(customer)/menu/[id].tsx`), ni uno más, y ninguno en los archivos que toca
+esta tarea. Los tests, todos en verde.
+
+Ojo: `tsc` sale con código distinto de cero mientras existan esos errores, así
+que el `&&` cortará antes de correr Vitest. Corre los dos comandos por separado.
 
 - [ ] **Step 8: Comprobación manual del camino feliz**
 
@@ -4123,8 +4140,16 @@ Si `lib/firebase.ts` no exporta `auth` o `app`, añadirlos a sus exports; ambos 
 
 - [ ] **Step 6: Verificar tipos y correr toda la suite**
 
-Run: `npx tsc --noEmit && npx vitest run`
-Expected: sin errores de tipos y **toda la suite en verde** (unit, rules y functions).
+Run: `npx tsc --noEmit`, y por separado `npx vitest run`
+
+Expected: los **20 errores preexistentes** de la línea base (16 en
+`constants/menu-seed.ts`, uno en cada uno de `lib/firebase.ts`,
+`components/StripeWrapper.tsx`, `app/_layout.tsx` y
+`app/(customer)/menu/[id].tsx`), ni uno más, y ninguno en los archivos que toca
+esta tarea. Y **toda la suite en verde** (unit, rules y functions).
+
+Los dos comandos van por separado, no encadenados con `&&`: `tsc` sale con
+código distinto de cero mientras exista la deuda de tipos previa.
 
 - [ ] **Step 7: Commit**
 
