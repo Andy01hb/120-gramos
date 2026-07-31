@@ -58,6 +58,40 @@ export async function recomputeDay(
 }
 
 /**
+ * Recalcula cada dateKey de forma aislada: el fallo de uno no debe impedir
+ * que se intenten los demás. El día de ayer va primero porque ya cerró y es
+ * el que más probablemente necesite corrección — precisamente el que no
+ * debe poder tumbar el recálculo de hoy si revienta.
+ *
+ * Si alguno falló, lanza al final (después de haber intentado todos) para
+ * que el fallo llegue al monitoreo de Cloud Functions y a las alertas de
+ * error. Fallar en silencio cada noche daría una falsa sensación de red.
+ *
+ * `recompute` es inyectable para poder probar el aislamiento sin Firestore:
+ * en producción es recomputeDay tal cual, usando el app por defecto.
+ */
+export async function reconcileDays(
+  dateKeys: string[],
+  recompute: (dateKey: string) => Promise<DailyTotals> = (dateKey) => recomputeDay(dateKey),
+): Promise<void> {
+  let anyFailed = false;
+
+  for (const dateKey of dateKeys) {
+    try {
+      const totals = await recompute(dateKey);
+      logger.info('reconcileDailyStats: día recalculado', { dateKey, ...totals });
+    } catch (err: any) {
+      anyFailed = true;
+      logger.error('reconcileDailyStats: falló el recálculo de un día', { dateKey, err: err?.message });
+    }
+  }
+
+  if (anyFailed) {
+    throw new Error('reconcileDailyStats: al menos un día falló al recalcular; ver logs anteriores');
+  }
+}
+
+/**
  * Cada noche a las 03:00 de México recalcula ayer y hoy. Ayer porque ya cerró;
  * hoy porque a esa hora "hoy" son las primeras horas y sale casi gratis.
  */
@@ -68,9 +102,6 @@ export const reconcileDailyStats = onSchedule(
     const today = toMexicoDateKey(now);
     const yesterday = toMexicoDateKey(new Date(now.getTime() - 24 * 60 * 60 * 1000));
 
-    for (const dateKey of [yesterday, today]) {
-      const totals = await recomputeDay(dateKey); // producción: app por defecto
-      logger.info('reconcileDailyStats: día recalculado', { dateKey, ...totals });
-    }
+    await reconcileDays([yesterday, today]);
   },
 );
