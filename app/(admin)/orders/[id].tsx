@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../../lib/firebase';
-import { updateOrderStatus } from '../../../lib/firestore';
+import { advanceOrder, cancelOrder, describeOrderError } from '../../../lib/orderActions';
+import { Toast } from '../../../components/ui/Toast';
 import { Colors } from '../../../constants/colors';
 import type { Order, OrderStatus } from '../../../types';
+
+type ToastState = { message: string; type: 'error' | 'success' | 'info' } | null;
 
 const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
   paid: 'preparing',
@@ -43,7 +46,9 @@ export default function AdminOrderDetailScreen() {
   const id = Array.isArray(params.id) ? params.id[0] : params.id;
   const router = useRouter();
   const [order, setOrder] = useState<Order | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [toast, setToast] = useState<ToastState>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -52,44 +57,49 @@ export default function AdminOrderDetailScreen() {
     });
   }, [id]);
 
+  function showToast(message: string, type: 'error' | 'success' | 'info' = 'info') {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 2500);
+  }
+
   async function handleAdvance() {
-    if (!order || loading) return;
+    if (!order || busy) return;
     const next = NEXT_STATUS[order.status];
     if (!next) return;
-    setLoading(true);
+    setBusy(true);
     try {
-      await updateOrderStatus(order.id, next);
+      const { alreadyApplied } = await advanceOrder(order.id, order.status, next);
+      if (alreadyApplied) showToast('Este pedido ya estaba en ese estado.', 'info');
       if (next === 'completed') router.back();
-    } catch {
-      Alert.alert('Error', 'No se pudo actualizar el pedido. Inténtalo de nuevo.');
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   }
 
   async function handleCancel() {
-    if (loading) return;
-    Alert.alert('Cancelar pedido', '¿Seguro? Esta acción no se puede deshacer.', [
-      { text: 'No', style: 'cancel' },
-      {
-        text: 'Cancelar pedido', style: 'destructive',
-        onPress: async () => {
-          if (!id) return;
-          setLoading(true);
-          try {
-            await updateOrderStatus(id, 'cancelled');
-            router.back();
-          } catch {
-            Alert.alert('Error', 'No se pudo cancelar el pedido.');
-            setLoading(false);
-          }
-        },
-      },
-    ]);
+    if (!order || busy) return;
+    const reason = cancelReason.trim();
+    if (!reason) {
+      showToast('Escribe el motivo de la cancelación.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await cancelOrder(order.id, reason);
+      setCancelReason('');
+      router.back();
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (!order) return null;
   const actionLabel = NEXT_LABEL[order.status];
+  const canCancel = ['paid', 'preparing'].includes(order.status);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -140,18 +150,36 @@ export default function AdminOrderDetailScreen() {
           <TouchableOpacity
             style={[styles.actionBtn, order.status === 'preparing' && styles.actionReady]}
             onPress={handleAdvance}
-            disabled={loading}
+            disabled={busy}
           >
-            <Text style={styles.actionText}>{loading ? 'Actualizando...' : actionLabel}</Text>
+            <Text style={styles.actionText}>{busy ? 'Actualizando...' : actionLabel}</Text>
           </TouchableOpacity>
         )}
 
-        {['paid', 'preparing'].includes(order.status) && (
-          <TouchableOpacity style={styles.cancelBtn} onPress={handleCancel}>
-            <Text style={styles.cancelText}>Cancelar pedido</Text>
-          </TouchableOpacity>
+        {canCancel && (
+          <View style={styles.cancelCard}>
+            <Text style={styles.cardTitle}>Cancelar pedido</Text>
+            <TextInput
+              style={styles.reasonInput}
+              placeholder="Motivo de la cancelación"
+              placeholderTextColor={Colors.textSecondary}
+              value={cancelReason}
+              onChangeText={setCancelReason}
+              editable={!busy}
+              multiline
+            />
+            <TouchableOpacity
+              style={[styles.cancelBtn, busy && styles.cancelBtnDisabled]}
+              onPress={handleCancel}
+              disabled={busy}
+            >
+              <Text style={styles.cancelText}>{busy ? 'Cancelando...' : 'Cancelar pedido'}</Text>
+            </TouchableOpacity>
+          </View>
         )}
       </ScrollView>
+
+      <Toast message={toast?.message ?? ''} visible={!!toast} type={toast?.type ?? 'info'} />
     </SafeAreaView>
   );
 }
@@ -180,6 +208,12 @@ const styles = StyleSheet.create({
   actionBtn: { backgroundColor: Colors.primary, borderRadius: 14, padding: 16, alignItems: 'center' },
   actionReady: { backgroundColor: Colors.success },
   actionText: { fontSize: 16, fontWeight: '900', color: '#000' },
+  cancelCard: { backgroundColor: Colors.surface, borderRadius: 14, padding: 14, gap: 10, borderWidth: 1.5, borderColor: Colors.error },
+  reasonInput: {
+    borderWidth: 1, borderColor: Colors.border, borderRadius: 10,
+    paddingHorizontal: 12, paddingVertical: 10, color: Colors.text, fontSize: 14, minHeight: 44,
+  },
   cancelBtn: { borderRadius: 14, padding: 14, alignItems: 'center', borderWidth: 1.5, borderColor: Colors.error },
+  cancelBtnDisabled: { opacity: 0.5 },
   cancelText: { fontSize: 15, fontWeight: '700', color: Colors.error },
 });
