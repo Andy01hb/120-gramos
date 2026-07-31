@@ -1095,7 +1095,7 @@ service cloud.firestore {
 - [ ] **Step 4: Correr los tests para verificar que pasan**
 
 Run: `npx vitest run tests/rules/orders.test.ts`
-Expected: **22 passed**.
+Expected: **21 passed**.
 
 Los emuladores recargan `firestore.rules` en caliente, pero `makeTestEnv` lee el archivo al arrancar la suite: basta con volver a correr Vitest.
 

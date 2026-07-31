@@ -122,6 +122,16 @@ describe('reglas de orders', () => {
       await assertFails(getDoc(doc(db, 'orders/o-paid')));
       await assertFails(getDocs(collection(db, 'orders')));
     });
+
+    // isAdmin() debe aceptar también el claim legado `admin: true` (sin
+    // `role`) mientras dure la migración: storage.rules aún depende de él
+    // hasta la Tarea 15. o-completed no es del uid legado ni un empleado
+    // podría leerlo (está fuera de activeStatuses()): solo la rama admin
+    // explica el acceso.
+    it('el claim legado `admin: true` (sin `role`) también obtiene acceso de dueña', async () => {
+      const legacy = env.authenticatedContext('viejo-admin', { admin: true }).firestore();
+      await assertSucceeds(getDoc(doc(legacy, 'orders/o-completed')));
+    });
   });
 
   describe('escritura directa: cerrada para todos', () => {
@@ -134,6 +144,14 @@ describe('reglas de orders', () => {
     it('la dueña tampoco puede actualizar directo: todo pasa por callable', async () => {
       const db = asAdmin(env).firestore();
       await assertFails(updateDoc(doc(db, 'orders/o-paid'), { status: 'preparing' }));
+    });
+
+    // Contraparte negativa de la prueba de lectura del claim legado: si
+    // `allow write` alguna vez se relajara a `isAdmin()`, este claim no debe
+    // colarse por una vía que la dueña con claim nuevo no tenga.
+    it('el claim legado tampoco puede escribir directo', async () => {
+      const legacy = env.authenticatedContext('viejo-admin', { admin: true }).firestore();
+      await assertFails(updateDoc(doc(legacy, 'orders/o-paid'), { status: 'preparing' }));
     });
 
     it('nadie puede alterar el subtotal', async () => {
