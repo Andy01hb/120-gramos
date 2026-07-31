@@ -2877,13 +2877,35 @@ parámetro, el test falla con «The default Firebase app does not exist» y el
 error no apunta a su causa. En producción no se pasa nada y usa el app por
 defecto que `index.ts` ya inicializa.
 
+**Y no vale pasarle cualquier instancia.** Esto se descubrió al ejecutar la Tarea
+10 y se verificó reproduciendo el fallo fuera del emulador: las dos copias de
+`firebase-admin` arrastran clases distintas de `@google-cloud/firestore`, así que
+un centinela `FieldValue` creado por una copia **no serializa** contra una
+instancia de `Firestore` de la otra. Falla con `Couldn't serialize object of type
+"ServerTimestampTransform"`. Como `recomputeDay` escribe
+`FieldValue.serverTimestamp()`, su test **no** puede pasarle el `db()` de
+`tests/helpers/callable.ts`, que viene de la copia de la raíz.
+
+Por eso esta tarea añade `functionsDb()` a `tests/helpers/callable.ts`: una
+instancia de Firestore construida desde la copia de `functions/node_modules`, que
+es la que los tests deben pasar a cualquier función de `functions/src` que escriba
+centinelas. Es el lugar correcto para ese conocimiento — la capa de soporte de
+tests, no el código de producción.
+
+Y por lo mismo, esta tarea **retira** `firestoreForDirectCalls()` de
+`functions/src/aggregateOrderStats.ts`, que la Tarea 10 introdujo como solución
+provisional al mismo problema. Era un export de producción sin ningún consumidor
+productivo, y además incrustaba el id del proyecto de pruebas en código que se
+despliega. Su llamador en `tests/functions/aggregateOrderStats.test.ts` pasa a
+usar `functionsDb()`.
+
 - [ ] **Step 1: Escribir el test que falla**
 
 Crear `tests/functions/reconcileDailyStats.test.ts`. Prueba `recomputeDay` directamente: esperar a un cron en un test es un antipatrón.
 
 ```ts
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db, resetEmulatorData } from '../helpers/callable';
+import { db, functionsDb, resetEmulatorData } from '../helpers/callable';
 import { recomputeDay } from '../../functions/src/reconcileDailyStats';
 
 const DAY = '2026-07-30';
@@ -2905,7 +2927,7 @@ describe('recomputeDay', () => {
     await seedOrder('r2', { subtotal: 250, status: 'completed', paymentMethod: 'stripe' });
     await seedOrder('r3', { paymentStatus: 'pending', status: 'pending_payment' });
 
-    const totals = await recomputeDay(DAY, db());
+    const totals = await recomputeDay(DAY, functionsDb());
 
     expect(totals.totalOrders).toBe(2); // el pendiente no cuenta
     expect(totals.totalRevenue).toBe(350);
@@ -2922,7 +2944,7 @@ describe('recomputeDay', () => {
       date: DAY, totalOrders: 999, totalRevenue: 999_999, byStatus: { paid: 999 }, byPaymentMethod: {},
     });
 
-    await recomputeDay(DAY, db());
+    await recomputeDay(DAY, functionsDb());
 
     const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
     expect(fixed?.totalOrders).toBe(1);
@@ -2931,7 +2953,7 @@ describe('recomputeDay', () => {
   });
 
   it('deja el día en ceros cuando no hubo pedidos', async () => {
-    const totals = await recomputeDay(DAY, db());
+    const totals = await recomputeDay(DAY, functionsDb());
     expect(totals.totalOrders).toBe(0);
     expect(totals.totalRevenue).toBe(0);
 
@@ -2946,7 +2968,7 @@ describe('recomputeDay', () => {
     // 05:59:59Z del 31 === 23:59:59 del 30 en México: todavía cuenta.
     await seedOrder('r7', { createdAt: new Date('2026-07-31T05:59:59Z'), subtotal: 7 });
 
-    const totals = await recomputeDay(DAY, db());
+    const totals = await recomputeDay(DAY, functionsDb());
     expect(totals.totalOrders).toBe(2);
     expect(totals.totalRevenue).toBe(107);
   });
@@ -2958,7 +2980,7 @@ describe('recomputeDay', () => {
     });
     await seedOrder('r8');
 
-    await recomputeDay(DAY, db());
+    await recomputeDay(DAY, functionsDb());
 
     const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
     expect(fixed?.byStatus.ready).toBeUndefined();
