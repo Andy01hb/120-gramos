@@ -107,10 +107,18 @@ Sin esto ninguna otra tarea es verificable. La tarea termina con un test trivial
 - [ ] **Step 1: Instalar dependencias de prueba**
 
 ```bash
-npm i -D vitest @firebase/rules-unit-testing firebase-admin
+npm i -D vitest @firebase/rules-unit-testing firebase-admin@^12.7.0
 ```
 
-Se instalan con `@latest` a propósito: `@firebase/rules-unit-testing` tiene una dependencia de pares sobre `firebase`, que en este repo está en `^12.13.0`. Fijar aquí una versión que no puedo verificar sin red sería peor que dejar que npm resuelva el par. Si npm reporta un conflicto de peer deps, resolverlo tomando la mayor versión de `@firebase/rules-unit-testing` compatible con `firebase@12`.
+`firebase-admin` se fija a `^12.7.0` **a propósito**: `functions/node_modules` ya
+tiene la 12.7.0, y Node resolverá dos copias distintas —la de la raíz para los
+tests, la de `functions/` para el código de las funciones—. Que sean la misma
+versión evita deriva de API entre ambas. Los tests nunca comparten estado de
+proceso con el código de funciones: hablan con los emuladores por la red, salvo
+`recomputeDay`, que por eso recibe su instancia de Firestore por parámetro
+(ver Tarea 11).
+
+Los otros dos se instalan sin fijar versión a propósito: `@firebase/rules-unit-testing` tiene una dependencia de pares sobre `firebase`, que en este repo está en `^12.13.0`. Fijar aquí una versión que no puedo verificar sin red sería peor que dejar que npm resuelva el par. Si npm reporta un conflicto de peer deps, resolverlo tomando la mayor versión de `@firebase/rules-unit-testing` compatible con `firebase@12`.
 
 - [ ] **Step 2: Añadir el bloque `emulators` a `firebase.json`**
 
@@ -2840,8 +2848,17 @@ Cinturón y tirantes sobre números de dinero, más la contención de crecimient
 **Interfaces:**
 - Consumes: `toMexicoDateKey`, `mexicoDayBounds` (Tarea 2), `contributionOf` (Tarea 10).
 - Produces:
-  - `recomputeDay(dateKey: string): Promise<DailyTotals>` exportada para poder probarla sin esperar al reloj.
+  - `recomputeDay(dateKey: string, firestore?: Firestore): Promise<DailyTotals>` exportada para poder probarla sin esperar al reloj.
   - Función programada `reconcileDailyStats` a las 03:00 hora de México.
+
+**Por qué `recomputeDay` recibe la instancia de Firestore.** Es el único módulo de
+`functions/src` que un test importa directamente y que además toca Firestore.
+`firebase-admin` está instalado dos veces —raíz para los tests, `functions/` para
+el código— y son instancias de módulo distintas: el app por defecto que
+inicializa el test es invisible para la copia que ve `recomputeDay`. Sin el
+parámetro, el test falla con «The default Firebase app does not exist» y el
+error no apunta a su causa. En producción no se pasa nada y usa el app por
+defecto que `index.ts` ya inicializa.
 
 - [ ] **Step 1: Escribir el test que falla**
 
@@ -2871,7 +2888,7 @@ describe('recomputeDay', () => {
     await seedOrder('r2', { subtotal: 250, status: 'completed', paymentMethod: 'stripe' });
     await seedOrder('r3', { paymentStatus: 'pending', status: 'pending_payment' });
 
-    const totals = await recomputeDay(DAY);
+    const totals = await recomputeDay(DAY, db());
 
     expect(totals.totalOrders).toBe(2); // el pendiente no cuenta
     expect(totals.totalRevenue).toBe(350);
@@ -2888,7 +2905,7 @@ describe('recomputeDay', () => {
       date: DAY, totalOrders: 999, totalRevenue: 999_999, byStatus: { paid: 999 }, byPaymentMethod: {},
     });
 
-    await recomputeDay(DAY);
+    await recomputeDay(DAY, db());
 
     const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
     expect(fixed?.totalOrders).toBe(1);
@@ -2897,7 +2914,7 @@ describe('recomputeDay', () => {
   });
 
   it('deja el día en ceros cuando no hubo pedidos', async () => {
-    const totals = await recomputeDay(DAY);
+    const totals = await recomputeDay(DAY, db());
     expect(totals.totalOrders).toBe(0);
     expect(totals.totalRevenue).toBe(0);
 
@@ -2912,7 +2929,7 @@ describe('recomputeDay', () => {
     // 05:59:59Z del 31 === 23:59:59 del 30 en México: todavía cuenta.
     await seedOrder('r7', { createdAt: new Date('2026-07-31T05:59:59Z'), subtotal: 7 });
 
-    const totals = await recomputeDay(DAY);
+    const totals = await recomputeDay(DAY, db());
     expect(totals.totalOrders).toBe(2);
     expect(totals.totalRevenue).toBe(107);
   });
@@ -2924,7 +2941,7 @@ describe('recomputeDay', () => {
     });
     await seedOrder('r8');
 
-    await recomputeDay(DAY);
+    await recomputeDay(DAY, db());
 
     const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
     expect(fixed?.byStatus.ready).toBeUndefined();
@@ -2964,9 +2981,14 @@ export interface DailyTotals {
  * mal, esto lo corrige. Escribe con set() SIN merge a propósito, para que los
  * mapas queden exactamente como el recálculo dice y no arrastren restos.
  */
-export async function recomputeDay(dateKey: string): Promise<DailyTotals> {
+export async function recomputeDay(
+  dateKey: string,
+  // Inyectable: los tests importan esta función directamente y su copia de
+  // firebase-admin no es la misma instancia de módulo que la de aquí.
+  firestore?: admin.firestore.Firestore,
+): Promise<DailyTotals> {
   const { start, end } = mexicoDayBounds(dateKey);
-  const db = admin.firestore();
+  const db = firestore ?? admin.firestore();
 
   const snap = await db.collection('orders')
     .where('createdAt', '>=', Timestamp.fromDate(start))
@@ -3008,7 +3030,7 @@ export const reconcileDailyStats = onSchedule(
     const yesterday = toMexicoDateKey(new Date(now.getTime() - 24 * 60 * 60 * 1000));
 
     for (const dateKey of [yesterday, today]) {
-      const totals = await recomputeDay(dateKey);
+      const totals = await recomputeDay(dateKey); // producción: app por defecto
       logger.info('reconcileDailyStats: día recalculado', { dateKey, ...totals });
     }
   },

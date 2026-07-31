@@ -41,3 +41,6 @@ yarn-error.*
 /ios
 /android
 .vercel
+
+# Espacio de trabajo de subagent-driven-development (scratch)
+.superpowers/
