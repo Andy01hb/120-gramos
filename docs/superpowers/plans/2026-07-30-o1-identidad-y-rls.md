@@ -3085,3 +3085,1197 @@ Expected: todo en verde. Con esto quedan cubiertos los criterios 1 a 20 del spec
 git add functions/src/reconcileDailyStats.ts functions/src/index.ts tests/functions/reconcileDailyStats.test.ts docs/operaciones/ttl-firestore.md
 git commit -m "feat: reconciliación nocturna de agregados y políticas TTL documentadas"
 ```
+
+---
+
+## Task 12: Cliente — identidad, navegación y guards
+
+Aquí la app aprende que existe el rol `employee`. Recordatorio del spec: **filtrar la navegación no es seguridad**; la seguridad ya quedó en las reglas. Estos guards evitan que el empleado se tope con pantallas vacías.
+
+**Files:**
+- Create: `lib/adminNav.ts`
+- Create: `components/admin/RoleGuard.tsx`
+- Modify: `contexts/AuthContext.tsx`
+- Modify: `app/_layout.tsx`
+- Modify: `app/(admin)/_layout.tsx`
+- Modify: `components/admin/WebSidebar.tsx`
+- Modify: `app/(admin)/index.tsx`, `app/(admin)/stand.tsx`, `app/(admin)/menu-mgmt.tsx`, `app/(admin)/payments.tsx`
+- Test: `tests/unit/adminNav.test.ts`
+
+**Interfaces:**
+- Consumes: `UserRole`, `StaffRole` (Tarea 2).
+- Produces:
+  - `ADMIN_NAV: AdminNavItem[]`, `navFor(role: StaffRole): AdminNavItem[]` (`lib/adminNav.ts`)
+  - `useAuth()` devuelve además `isAdmin: boolean`, `isEmployee: boolean`, `isStaff: boolean`
+  - `<RoleGuard requiredRole="admin">…</RoleGuard>` (`components/admin/RoleGuard.tsx`)
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/unit/adminNav.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { ADMIN_NAV, navFor } from '../../lib/adminNav';
+
+describe('navegación del panel por rol', () => {
+  it('el empleado ve exactamente Pedidos, Caja y Perfil', () => {
+    expect(navFor('employee').map(i => i.name)).toEqual(['orders', 'pos', 'profile']);
+  });
+
+  it('la dueña ve todo lo del empleado y además Dashboard, Stand, Menú y Empleados', () => {
+    const names = navFor('admin').map(i => i.name);
+    expect(names).toContain('index');
+    expect(names).toContain('stand');
+    expect(names).toContain('menu-mgmt');
+    expect(names).toContain('employees');
+    for (const shared of navFor('employee')) expect(names).toContain(shared.name);
+  });
+
+  it('ninguna entrada del empleado exige rol de dueña', () => {
+    expect(navFor('employee').every(i => i.minRole === 'employee')).toBe(true);
+  });
+
+  it('payments no está en la barra: se llega desde Perfil', () => {
+    expect(ADMIN_NAV.map(i => i.name)).not.toContain('payments');
+  });
+
+  it('cada entrada tiene ruta, etiqueta e icono', () => {
+    for (const item of ADMIN_NAV) {
+      expect(item.href).toMatch(/^\/\(admin\)/);
+      expect(item.label.length).toBeGreaterThan(0);
+      expect(item.icon.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('no hay nombres repetidos', () => {
+    const names = ADMIN_NAV.map(i => i.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/unit/adminNav.test.ts`
+Expected: FAIL — `lib/adminNav` no existe.
+
+- [ ] **Step 3: Crear `lib/adminNav.ts`**
+
+Sustituye a las dos listas duplicadas que hoy viven en `WebSidebar.tsx` y `(admin)/_layout.tsx` y que ya divergieron.
+
+```ts
+import type { StaffRole } from '../types';
+
+export interface AdminNavItem {
+  /** Nombre de la ruta en expo-router. Debe coincidir con el archivo. */
+  name: string;
+  label: string;
+  /** Glifo del sidebar web. */
+  icon: string;
+  /** Clave del icono SVG del TabBar móvil. */
+  tabIcon: string;
+  href: string;
+  /** Rol mínimo. 'employee' = lo ve todo el personal. */
+  minRole: StaffRole;
+}
+
+export const ADMIN_NAV: AdminNavItem[] = [
+  { name: 'index',     label: 'Dashboard', icon: '◈', tabIcon: 'home',      href: '/(admin)',           minRole: 'admin'    },
+  { name: 'orders',    label: 'Pedidos',   icon: '◷', tabIcon: 'orders',    href: '/(admin)/orders',    minRole: 'employee' },
+  { name: 'pos',       label: 'Caja',      icon: '▭', tabIcon: 'caja',      href: '/(admin)/pos',       minRole: 'employee' },
+  { name: 'stand',     label: 'Stand',     icon: '⬡', tabIcon: 'stand',     href: '/(admin)/stand',     minRole: 'admin'    },
+  { name: 'menu-mgmt', label: 'Menú',      icon: '≡', tabIcon: 'menu-mgmt', href: '/(admin)/menu-mgmt', minRole: 'admin'    },
+  { name: 'employees', label: 'Empleados', icon: '⚇', tabIcon: 'profile',   href: '/(admin)/employees', minRole: 'admin'    },
+  { name: 'profile',   label: 'Perfil',    icon: '○', tabIcon: 'profile',   href: '/(admin)/profile',   minRole: 'employee' },
+];
+
+/** Entradas visibles para un rol. La dueña ve todo; el empleado, lo suyo. */
+export function navFor(role: StaffRole): AdminNavItem[] {
+  return ADMIN_NAV.filter(item => role === 'admin' || item.minRole === 'employee');
+}
+
+/** Rutas que solo puede abrir la dueña, incluidas las que no salen en la barra. */
+export const ADMIN_ONLY_ROUTES = ['index', 'stand', 'menu-mgmt', 'employees', 'payments'];
+```
+
+- [ ] **Step 4: Correr el test para verificar que pasa**
+
+Run: `npx vitest run tests/unit/adminNav.test.ts`
+Expected: **6 passed**.
+
+- [ ] **Step 5: Añadir los derivados de rol a `AuthContext`**
+
+En `contexts/AuthContext.tsx`, ampliar la interfaz:
+
+```ts
+interface AuthContextValue {
+  user: AppUser | null;
+  loading: boolean;
+  previewMode: boolean;
+  isAdmin: boolean;
+  isEmployee: boolean;
+  isStaff: boolean;
+  setPreviewMode: (val: boolean) => void;
+  logout: () => Promise<void>;
+  updateName: (name: string) => Promise<void>;
+}
+```
+
+Actualizar el valor por defecto del contexto añadiendo `isAdmin: false, isEmployee: false, isStaff: false`.
+
+Y en el `AuthProvider`, justo antes del `return`:
+
+```ts
+  const isAdmin = user?.role === 'admin';
+  const isEmployee = user?.role === 'employee';
+  const isStaff = isAdmin || isEmployee;
+```
+
+Pasarlos en el `value` del provider:
+
+```ts
+    <AuthContext.Provider value={{ user, loading, previewMode, isAdmin, isEmployee, isStaff, setPreviewMode, logout, updateName }}>
+```
+
+- [ ] **Step 6: Refrescar el token cuando cambie el rol**
+
+Sigue en `contexts/AuthContext.tsx`. Cierra la ventana en la que un empleado recién creado tiene un token sin claim y no vería nada.
+
+Añadir a los imports:
+
+```ts
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import type { AppUser, UserRole } from '../types';
+```
+
+Y añadir este efecto dentro del `AuthProvider`, después del efecto de `onAuthStateChanged`:
+
+```ts
+  // El claim de rol vive en el ID token hasta una hora. Si el documento del
+  // usuario dice un rol distinto al del token, el token está viejo: lo forzamos.
+  useEffect(() => {
+    if (!user?.uid) return;
+
+    const unsubscribe = onSnapshot(doc(db, 'users', user.uid), async (snap) => {
+      const docRole = (snap.data()?.role as UserRole) ?? 'customer';
+      const current = auth.currentUser;
+      if (!current) return;
+
+      const token = await current.getIdTokenResult();
+      const claimRole = (token.claims.role as UserRole) ?? 'customer';
+
+      if (docRole !== claimRole) {
+        await current.getIdToken(true); // refresco forzado
+      }
+      setUser(prev => (prev && prev.role !== docRole ? { ...prev, role: docRole } : prev));
+    });
+
+    return unsubscribe;
+  }, [user?.uid]);
+```
+
+- [ ] **Step 7: Añadir la rama de empleado a `RootGuard`**
+
+En `app/_layout.tsx`, dentro del `useEffect` de `RootGuard`, sustituir:
+
+```ts
+    if (user.role === 'admin' && !inAdmin && !previewMode) {
+      takePostLoginRedirect(); // discard any stale guest redirect
+      router.replace('/(admin)');
+      return;
+    }
+```
+
+por:
+
+```ts
+    // El personal vive en el panel. La dueña aterriza en el dashboard; el
+    // empleado en la cola de pedidos, que es su pantalla de trabajo.
+    // Sin esta rama un empleado no entraría en ningún caso y se quedaría
+    // flotando en la ruta donde estuviera.
+    const isStaff = user.role === 'admin' || user.role === 'employee';
+    if (isStaff && !inAdmin && !previewMode) {
+      takePostLoginRedirect(); // descarta cualquier redirección de invitado
+      router.replace(user.role === 'admin' ? '/(admin)' : '/(admin)/orders');
+      return;
+    }
+```
+
+- [ ] **Step 8: Crear `components/admin/RoleGuard.tsx`**
+
+```tsx
+import { View, Text, StyleSheet } from 'react-native';
+import { useAuth } from '../../contexts/AuthContext';
+import { Colors } from '../../constants/colors';
+import type { StaffRole } from '../../types';
+
+interface Props {
+  requiredRole: StaffRole;
+  children: React.ReactNode;
+}
+
+/**
+ * Esconde una pantalla a quien no tiene el rol.
+ *
+ * NO es el control de seguridad: en web la URL se escribe a mano y este
+ * componente no lo impide. La seguridad está en firestore.rules. Esto evita
+ * que alguien llegue a una pantalla que no puede llenar de datos.
+ */
+export function RoleGuard({ requiredRole, children }: Props) {
+  const { user, loading, isAdmin, isStaff } = useAuth();
+
+  if (loading) return null;
+
+  const allowed = requiredRole === 'admin' ? isAdmin : isStaff;
+  if (user && allowed) return <>{children}</>;
+
+  return (
+    <View style={styles.container}>
+      <Text style={styles.title}>Sin acceso</Text>
+      <Text style={styles.body}>Esta sección es solo para la administradora del stand.</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 8 },
+  title: { fontSize: 18, fontWeight: '800', color: Colors.text },
+  body: { fontSize: 14, color: Colors.textSecondary, textAlign: 'center' },
+});
+```
+
+- [ ] **Step 9: Hacer que `WebSidebar` consuma `adminNav`**
+
+En `components/admin/WebSidebar.tsx`, eliminar la interfaz `NavItem` y el array `NAV` completos, y sustituir por los imports:
+
+```tsx
+import { navFor } from '../../lib/adminNav';
+```
+
+Dentro del componente, sustituir `const { user, logout } = useAuth();` por:
+
+```tsx
+  const { user, logout, isAdmin } = useAuth();
+  const nav = navFor(isAdmin ? 'admin' : 'employee');
+```
+
+Y en el JSX, cambiar `{NAV.map(item => {` por `{nav.map(item => {`, y `key={item.href}` sigue igual. La comparación de activo usa `item.name` en lugar de `item.segment`:
+
+```tsx
+          const isActive = activeSegment === item.name ||
+            (item.name === 'index' && activeSegment === '(admin)');
+```
+
+- [ ] **Step 10: Hacer que `(admin)/_layout` consuma `adminNav` y guarde la ruta**
+
+Reemplazar el contenido de `app/(admin)/_layout.tsx`:
+
+```tsx
+import { Tabs, useRouter } from 'expo-router';
+import { View, Platform } from 'react-native';
+import { TabBar } from '../../components/ui/TabBar';
+import { WebSidebar } from '../../components/admin/WebSidebar';
+import { useAuth } from '../../contexts/AuthContext';
+import { navFor } from '../../lib/adminNav';
+
+export default function AdminLayout() {
+  const router = useRouter();
+  const isWeb = Platform.OS === 'web';
+  const { isAdmin, isStaff, loading } = useAuth();
+
+  // RootGuard ya expulsa a quien no es personal; esto evita el parpadeo
+  // de la barra completa mientras la redirección ocurre.
+  if (loading || !isStaff) return null;
+
+  const nav = navFor(isAdmin ? 'admin' : 'employee');
+
+  const tabs = (
+    <Tabs
+      screenOptions={{ headerShown: false }}
+      tabBar={(props) => {
+        if (isWeb) return null;
+        // Los índices del TabBar deben mapear al orden REAL de las rutas
+        // registradas, no al de la lista filtrada: si no, un empleado
+        // navegaría a la pantalla equivocada.
+        const visible = nav
+          .map(item => ({ item, routeIndex: props.state.routes.findIndex(r => r.name === item.name) }))
+          .filter(entry => entry.routeIndex >= 0);
+
+        const activePosition = visible.findIndex(e => e.routeIndex === props.state.index);
+
+        return (
+          <TabBar
+            tabs={visible.map(e => ({
+              name: e.item.name,
+              label: e.item.label,
+              icon: e.item.tabIcon as any,
+            }))}
+            activeIndex={activePosition < 0 ? 0 : activePosition}
+            onPress={(i) => router.navigate(visible[i].item.href as any)}
+          />
+        );
+      }}
+    >
+      {/* Todas las rutas quedan registradas; la barra decide cuáles muestra. */}
+      <Tabs.Screen name="index" />
+      <Tabs.Screen name="orders" />
+      <Tabs.Screen name="pos" />
+      <Tabs.Screen name="stand" />
+      <Tabs.Screen name="menu-mgmt" />
+      <Tabs.Screen name="employees" />
+      <Tabs.Screen name="profile" />
+      <Tabs.Screen name="payments" />{/* ruta sin botón: se llega desde Perfil */}
+    </Tabs>
+  );
+
+  if (isWeb) {
+    return (
+      <View style={{ flex: 1, flexDirection: 'row', backgroundColor: '#0a0a0a', overflow: 'hidden' }}>
+        <WebSidebar />
+        <View style={{ flex: 1, overflow: 'hidden' }}>{tabs}</View>
+      </View>
+    );
+  }
+
+  return tabs;
+}
+```
+
+- [ ] **Step 11: Envolver las pantallas solo-dueña**
+
+En cada uno de `app/(admin)/index.tsx`, `app/(admin)/stand.tsx`, `app/(admin)/menu-mgmt.tsx` y `app/(admin)/payments.tsx`:
+
+1. Añadir el import: `import { RoleGuard } from '../../components/admin/RoleGuard';`
+2. Renombrar el componente exportado por defecto quitándole el `export default` (p. ej. `function AdminDashboardScreen() {`).
+3. Añadir al final del archivo, antes de los estilos:
+
+```tsx
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <AdminDashboardScreen />
+    </RoleGuard>
+  );
+}
+```
+
+Sustituyendo `AdminDashboardScreen` por el nombre real del componente de cada archivo.
+
+- [ ] **Step 12: Verificar la compilación de tipos**
+
+Run: `npx tsc --noEmit`
+Expected: sin errores. Aquí deben desaparecer los errores que anotaste en la Tarea 2, Step 8.
+
+- [ ] **Step 13: Correr la suite unitaria**
+
+Run: `npx vitest run tests/unit/`
+Expected: todo en verde.
+
+- [ ] **Step 14: Commit**
+
+```bash
+git add lib/adminNav.ts components/admin/RoleGuard.tsx contexts/AuthContext.tsx app/_layout.tsx app/\(admin\)/ components/admin/WebSidebar.tsx tests/unit/adminNav.test.ts
+git commit -m "feat: navegación del panel por rol, guards de pantalla y refresco de token"
+```
+
+---
+
+## Task 13: Cliente — pedidos por callable
+
+Las pantallas de pedidos dejan de escribir en Firestore y dejan de mostrar al empleado lo que no le toca.
+
+**Files:**
+- Create: `lib/orderActions.ts`
+- Modify: `app/(admin)/orders/index.tsx`
+- Modify: `app/(admin)/orders/[id].tsx`
+- Test: `tests/unit/orderActions.test.ts`
+
+**Interfaces:**
+- Consumes: callables `advanceOrderStatus` y `cancelOrder` (Tareas 6 y 7); `ACTIVE_STATUSES` conceptualmente (el cliente tiene su propia copia).
+- Produces:
+  - `advanceOrder(orderId: string, from: OrderStatus, to: OrderStatus): Promise<{ alreadyApplied: boolean }>`
+  - `cancelOrder(orderId: string, reason: string): Promise<void>`
+  - `describeOrderError(err: unknown): string`
+  - `CUSTOMER_VISIBLE_ACTIVE: OrderStatus[]`
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/unit/orderActions.test.ts`. Prueba la traducción de errores, que es lo que decide si la empleada entiende qué pasó.
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { describeOrderError, ACTIVE_STATUSES } from '../../lib/orderActions';
+
+const fnError = (code: string, message = '') => Object.assign(new Error(message), { code });
+
+describe('describeOrderError', () => {
+  it('explica una carrera entre dos empleados sin jerga', () => {
+    const msg = describeOrderError(fnError('functions/failed-precondition', 'El pedido ya está en "ready"'));
+    expect(msg).toContain('alguien más');
+  });
+
+  it('explica la falta de permisos', () => {
+    expect(describeOrderError(fnError('functions/permission-denied'))).toContain('permiso');
+  });
+
+  it('explica un pedido que ya no existe', () => {
+    expect(describeOrderError(fnError('functions/not-found'))).toContain('no existe');
+  });
+
+  it('explica la falta de conexión y sugiere reintentar', () => {
+    const msg = describeOrderError(fnError('functions/unavailable'));
+    expect(msg.toLowerCase()).toContain('conexión');
+    expect(msg.toLowerCase()).toContain('inténtalo');
+  });
+
+  it('no filtra códigos crudos al usuario ante un error desconocido', () => {
+    const msg = describeOrderError(fnError('functions/internal'));
+    expect(msg).not.toContain('functions/');
+    expect(msg.length).toBeGreaterThan(0);
+  });
+
+  it('tolera cualquier basura sin romperse', () => {
+    expect(typeof describeOrderError(null)).toBe('string');
+    expect(typeof describeOrderError('texto suelto')).toBe('string');
+    expect(typeof describeOrderError(undefined)).toBe('string');
+  });
+});
+
+describe('ACTIVE_STATUSES del cliente', () => {
+  it('coincide con el orden que esperan las reglas de Firestore', () => {
+    expect(ACTIVE_STATUSES).toEqual(['pending_payment', 'paid', 'preparing', 'ready']);
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/unit/orderActions.test.ts`
+Expected: FAIL — `lib/orderActions` no existe.
+
+- [ ] **Step 3: Crear `lib/orderActions.ts`**
+
+```ts
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { app } from './firebase';
+import type { OrderStatus } from '../types';
+
+/**
+ * Debe coincidir con ACTIVE_STATUSES en functions/src/lib/orderStatus.ts
+ * y con activeStatuses() en firestore.rules. Si estos tres se desincronizan,
+ * las consultas del empleado empiezan a fallar con permission-denied.
+ */
+export const ACTIVE_STATUSES: OrderStatus[] = ['pending_payment', 'paid', 'preparing', 'ready'];
+
+const functions = () => getFunctions(app, 'us-central1');
+
+export async function advanceOrder(
+  orderId: string,
+  from: OrderStatus,
+  to: OrderStatus,
+): Promise<{ alreadyApplied: boolean }> {
+  const call = httpsCallable<
+    { orderId: string; from: OrderStatus; to: OrderStatus },
+    { ok: true; status: OrderStatus; alreadyApplied: boolean }
+  >(functions(), 'advanceOrderStatus');
+  const res = await call({ orderId, from, to });
+  return { alreadyApplied: res.data.alreadyApplied };
+}
+
+export async function cancelOrder(orderId: string, reason: string): Promise<void> {
+  const call = httpsCallable<{ orderId: string; reason: string }, { ok: true }>(
+    functions(), 'cancelOrder',
+  );
+  await call({ orderId, reason });
+}
+
+/** Traduce el error de una callable a algo que la empleada pueda accionar. */
+export function describeOrderError(err: unknown): string {
+  const raw = (err as { code?: string })?.code ?? '';
+  const code = raw.replace(/^functions\//, '');
+
+  switch (code) {
+    case 'failed-precondition':
+      return 'Alguien más ya movió este pedido. Actualiza y vuelve a intentarlo.';
+    case 'permission-denied':
+      return 'No tienes permiso para hacer esto.';
+    case 'not-found':
+      return 'Este pedido ya no existe.';
+    case 'invalid-argument':
+      return 'Ese cambio no es válido para este pedido.';
+    case 'unauthenticated':
+      return 'Tu sesión expiró. Vuelve a iniciar sesión.';
+    case 'unavailable':
+    case 'deadline-exceeded':
+      return 'Sin conexión con el servidor. Inténtalo de nuevo.';
+    default:
+      return 'No se pudo completar la acción. Inténtalo de nuevo.';
+  }
+}
+```
+
+Nota: `lib/firebase.ts` debe exportar la instancia `app`. Si hoy solo exporta `auth` y `db`, añadir `export { app };` — el objeto ya existe en el módulo.
+
+- [ ] **Step 4: Correr el test para verificar que pasa**
+
+Run: `npx vitest run tests/unit/orderActions.test.ts`
+Expected: **7 passed**.
+
+- [ ] **Step 5: Ocultar los completados al empleado en la lista**
+
+En `app/(admin)/orders/index.tsx`:
+
+1. Añadir imports:
+
+```tsx
+import { useAuth } from '../../../contexts/AuthContext';
+import { ACTIVE_STATUSES } from '../../../lib/orderActions';
+```
+
+2. Dentro del componente, obtener el rol y restringir las pestañas:
+
+```tsx
+  const { isAdmin } = useAuth();
+  // El empleado no tiene pestaña de completados: la regla de Firestore le
+  // negaría la consulta entera, no le devolvería una lista vacía.
+  const tabs = isAdmin ? ['activos', 'completados'] : ['activos'];
+```
+
+3. Donde hoy se construye el filtro de estados para `useAdminOrders`, forzar que un empleado nunca consulte fuera de los activos:
+
+```tsx
+  const statusFilter = (!isAdmin || activeTab === 'activos')
+    ? ACTIVE_STATUSES
+    : (['completed'] as const);
+```
+
+4. En el JSX que renderiza los botones de pestaña, iterar sobre `tabs` en lugar de la lista fija.
+
+- [ ] **Step 6: Sustituir las escrituras directas por las callables**
+
+En `app/(admin)/orders/[id].tsx` y en cualquier punto de `orders/index.tsx` que llame a `updateDoc` sobre un pedido:
+
+1. Quitar los imports de `updateDoc`/`doc` que solo servían para eso.
+2. Añadir:
+
+```tsx
+import { advanceOrder, cancelOrder, describeOrderError } from '../../../lib/orderActions';
+```
+
+3. Sustituir el manejador de avance de estado por:
+
+```tsx
+  const [busy, setBusy] = useState(false);
+
+  const handleAdvance = async (to: OrderStatus) => {
+    if (!order || busy) return;
+    setBusy(true);
+    try {
+      const { alreadyApplied } = await advanceOrder(order.id, order.status, to);
+      if (alreadyApplied) {
+        showToast('Este pedido ya estaba en ese estado.', 'info');
+      }
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+```
+
+4. Sustituir el manejador de cancelación por uno que exija motivo:
+
+```tsx
+  const [cancelReason, setCancelReason] = useState('');
+
+  const handleCancel = async () => {
+    if (!order || busy) return;
+    const reason = cancelReason.trim();
+    if (!reason) {
+      showToast('Escribe el motivo de la cancelación.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await cancelOrder(order.id, reason);
+      setCancelReason('');
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+```
+
+5. Añadir el campo de motivo junto al botón de cancelar, y deshabilitar los botones mientras `busy` sea verdadero. Usa el componente `Toast` que ya existe en `components/ui/Toast.tsx` para `showToast`; si la pantalla aún no lo monta, añádelo como en `app/_layout.tsx`.
+
+- [ ] **Step 7: Verificar tipos y suite unitaria**
+
+Run: `npx tsc --noEmit && npx vitest run tests/unit/`
+Expected: sin errores de tipos, todo en verde.
+
+- [ ] **Step 8: Comprobación manual del camino feliz**
+
+Con los emuladores corriendo y la app en web (`npm run web`), iniciar sesión con la cuenta de empleado sembrada y avanzar un pedido de `paid` a `preparing`. Debe cambiar en pantalla en tiempo real y aparecer un evento en `orders/{id}/events` (visible en la UI del emulador, en `localhost:4000`).
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add lib/orderActions.ts lib/firebase.ts app/\(admin\)/orders/ tests/unit/orderActions.test.ts
+git commit -m "feat: transiciones de pedidos por callable y lista sin completados para el empleado"
+```
+
+---
+
+## Task 14: Cliente — dashboard sobre el agregado y pantalla de empleados
+
+**Files:**
+- Modify: `hooks/useDashboardStats.ts`
+- Create: `app/(admin)/employees.tsx`
+- Test: `tests/unit/statsRange.test.ts`
+
+**Interfaces:**
+- Consumes: `stats/daily-*` (Tarea 10); callables `createEmployee` y `setUserRole` (Tarea 8); `RoleGuard` (Tarea 12).
+- Produces:
+  - `statsDateKeys(period: StatPeriod, now: Date): string[]` exportada de `hooks/useDashboardStats.ts`
+  - Pantalla `/(admin)/employees`
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/unit/statsRange.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { statsDateKeys } from '../../hooks/useDashboardStats';
+
+// 2026-07-30T18:00:00Z === 30 de julio, mediodía en México.
+const NOW = new Date('2026-07-30T18:00:00Z');
+
+describe('statsDateKeys', () => {
+  it('hoy es exactamente un día', () => {
+    expect(statsDateKeys('today', NOW)).toEqual(['2026-07-30']);
+  });
+
+  it('la semana son siete días terminando hoy', () => {
+    const keys = statsDateKeys('week', NOW);
+    expect(keys).toHaveLength(7);
+    expect(keys[0]).toBe('2026-07-24');
+    expect(keys[6]).toBe('2026-07-30');
+  });
+
+  it('el mes va del día 1 a hoy', () => {
+    const keys = statsDateKeys('month', NOW);
+    expect(keys[0]).toBe('2026-07-01');
+    expect(keys[keys.length - 1]).toBe('2026-07-30');
+    expect(keys).toHaveLength(30);
+  });
+
+  it('usa el día mexicano, no el UTC', () => {
+    // 2026-07-31T01:00:00Z === 30 de julio, 19:00 en México.
+    expect(statsDateKeys('today', new Date('2026-07-31T01:00:00Z'))).toEqual(['2026-07-30']);
+  });
+
+  it('cruza el cambio de mes hacia atrás sin romperse', () => {
+    const keys = statsDateKeys('week', new Date('2026-08-02T18:00:00Z'));
+    expect(keys[0]).toBe('2026-07-27');
+    expect(keys[6]).toBe('2026-08-02');
+  });
+
+  it('nunca devuelve más de 31 claves', () => {
+    for (const period of ['today', 'week', 'month'] as const) {
+      expect(statsDateKeys(period, NOW).length).toBeLessThanOrEqual(31);
+    }
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/unit/statsRange.test.ts`
+Expected: FAIL — `statsDateKeys` no está exportada.
+
+- [ ] **Step 3: Reescribir `hooks/useDashboardStats.ts`**
+
+Reemplazar el contenido completo:
+
+```ts
+import { useEffect, useState } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import type { OrderStatus, PaymentMethod } from '../types';
+
+export type StatPeriod = 'today' | 'week' | 'month';
+
+export interface DashboardStats {
+  activeOrders: number;
+  readyOrders: number;
+  totalOrders: number;
+  totalRevenue: number;
+  completedOrders: number;
+}
+
+/** Clave YYYY-MM-DD según el calendario de Ciudad de México. */
+function mexicoDateKey(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(d);
+}
+
+/**
+ * Días que cubre un periodo, como claves de stats/daily-*.
+ * Máximo 31 documentos: no hace falta una capa de rollups mensuales.
+ */
+export function statsDateKeys(period: StatPeriod, now: Date = new Date()): string[] {
+  const todayKey = mexicoDateKey(now);
+  if (period === 'today') return [todayKey];
+
+  if (period === 'week') {
+    return Array.from({ length: 7 }, (_, i) =>
+      mexicoDateKey(new Date(now.getTime() - (6 - i) * 24 * 60 * 60 * 1000)),
+    );
+  }
+
+  // 'month': del día 1 del mes mexicano hasta hoy.
+  const dayOfMonth = Number(todayKey.slice(8, 10));
+  return Array.from({ length: dayOfMonth }, (_, i) =>
+    mexicoDateKey(new Date(now.getTime() - (dayOfMonth - 1 - i) * 24 * 60 * 60 * 1000)),
+  );
+}
+
+/**
+ * Lee los agregados diarios en vez de escanear los pedidos.
+ *
+ * Antes esto descargaba TODOS los pedidos pagados del periodo al dispositivo
+ * —miles de documentos con su arreglo items— solo para sumar cinco números.
+ * Ahora son entre 1 y 31 documentos. Y, sobre todo, es lo que permite que las
+ * reglas le nieguen estas cifras al empleado: no se puede ocultar un dato que
+ * hace falta para calcular lo que sí se muestra.
+ */
+export function useDashboardStats(period: StatPeriod = 'today') {
+  const [stats, setStats] = useState<DashboardStats>({
+    activeOrders: 0, readyOrders: 0, totalOrders: 0, totalRevenue: 0, completedOrders: 0,
+  });
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+
+    const keys = statsDateKeys(period);
+    const q = query(
+      collection(db, 'stats'),
+      where('date', '>=', keys[0]),
+      where('date', '<=', keys[keys.length - 1]),
+    );
+
+    const unsubscribe = onSnapshot(q, (snap) => {
+      if (!active) return;
+
+      const acc: DashboardStats = {
+        activeOrders: 0, readyOrders: 0, totalOrders: 0, totalRevenue: 0, completedOrders: 0,
+      };
+
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data() as {
+          totalOrders?: number;
+          totalRevenue?: number;
+          byStatus?: Partial<Record<OrderStatus, number>>;
+          byPaymentMethod?: Partial<Record<PaymentMethod, number>>;
+        };
+        const byStatus = d.byStatus ?? {};
+        acc.totalOrders += d.totalOrders ?? 0;
+        acc.totalRevenue += d.totalRevenue ?? 0;
+        acc.activeOrders += (byStatus.paid ?? 0) + (byStatus.preparing ?? 0);
+        acc.readyOrders += byStatus.ready ?? 0;
+        acc.completedOrders += byStatus.completed ?? 0;
+      }
+
+      setStats(acc);
+      setLoading(false);
+    }, () => {
+      // Un empleado que llegue aquí recibe permission-denied: es lo correcto.
+      if (active) setLoading(false);
+    });
+
+    return () => { active = false; unsubscribe(); };
+  }, [period]);
+
+  return { stats, loading };
+}
+```
+
+- [ ] **Step 4: Correr el test para verificar que pasa**
+
+Run: `npx vitest run tests/unit/statsRange.test.ts`
+Expected: **6 passed**.
+
+- [ ] **Step 5: Crear `app/(admin)/employees.tsx`**
+
+```tsx
+import { useEffect, useState } from 'react';
+import {
+  View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet, Platform,
+} from 'react-native';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { db, auth, app } from '../../lib/firebase';
+import { RoleGuard } from '../../components/admin/RoleGuard';
+import { Toast } from '../../components/ui/Toast';
+import { Colors } from '../../constants/colors';
+import type { AppUser } from '../../types';
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function EmployeesScreen() {
+  const [employees, setEmployees] = useState<AppUser[]>([]);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'users'), where('role', '==', 'employee'));
+    return onSnapshot(q, (snap) => {
+      setEmployees(snap.docs.map(d => ({ uid: d.id, ...d.data() } as AppUser)));
+    });
+  }, []);
+
+  const notify = (msg: string, type: 'success' | 'error') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const handleCreate = async () => {
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName) return notify('Escribe el nombre del empleado.', 'error');
+    if (!EMAIL_RE.test(cleanEmail)) return notify('El correo no es válido.', 'error');
+
+    setBusy(true);
+    try {
+      const call = httpsCallable<{ name: string; email: string }, { uid: string; email: string }>(
+        getFunctions(app, 'us-central1'), 'createEmployee',
+      );
+      await call({ name: cleanName, email: cleanEmail });
+
+      // El Admin SDK solo puede GENERAR un enlace, no enviarlo. Disparar el
+      // correo desde el cliente evita montar un proveedor de correo y, sobre
+      // todo, evita mandar una contraseña temporal por WhatsApp.
+      await sendPasswordResetEmail(auth, cleanEmail);
+
+      setName(''); setEmail('');
+      notify(`Listo. ${cleanName} recibirá un correo para crear su contraseña.`, 'success');
+    } catch (err: any) {
+      const code = String(err?.code ?? '').replace(/^functions\//, '');
+      notify(
+        code === 'already-exists' ? 'Ya existe una cuenta con ese correo.'
+        : code === 'permission-denied' ? 'No tienes permiso para dar de alta empleados.'
+        : 'No se pudo crear la cuenta. Inténtalo de nuevo.',
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevoke = async (uid: string, employeeName: string) => {
+    setBusy(true);
+    try {
+      const call = httpsCallable<{ uid: string; role: string }, { ok: true }>(
+        getFunctions(app, 'us-central1'), 'setUserRole',
+      );
+      await call({ uid, role: 'customer' });
+      notify(`${employeeName} ya no tiene acceso al panel.`, 'success');
+    } catch {
+      notify('No se pudo quitar el acceso. Inténtalo de nuevo.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.content}>
+        <Text style={styles.title}>Empleados</Text>
+        <Text style={styles.subtitle}>
+          Un empleado ve los pedidos activos y puede cobrar en caja. No ve ventas,
+          historial, menú ni configuración.
+        </Text>
+
+        <View style={styles.form}>
+          <TextInput
+            style={styles.input} placeholder="Nombre" placeholderTextColor={Colors.textSecondary}
+            value={name} onChangeText={setName} editable={!busy} maxLength={60}
+          />
+          <TextInput
+            style={styles.input} placeholder="Correo" placeholderTextColor={Colors.textSecondary}
+            value={email} onChangeText={setEmail} editable={!busy}
+            autoCapitalize="none" keyboardType="email-address"
+          />
+          <TouchableOpacity
+            style={[styles.primaryBtn, busy && styles.disabled]}
+            onPress={handleCreate} disabled={busy}
+          >
+            <Text style={styles.primaryBtnText}>{busy ? 'Creando…' : 'Dar de alta'}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <FlatList
+          data={employees}
+          keyExtractor={item => item.uid}
+          ListEmptyComponent={<Text style={styles.empty}>Todavía no hay empleados.</Text>}
+          renderItem={({ item }) => (
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowName}>{item.name}</Text>
+                <Text style={styles.rowEmail}>{item.email}</Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.revokeBtn, busy && styles.disabled]}
+                onPress={() => handleRevoke(item.uid, item.name)} disabled={busy}
+              >
+                <Text style={styles.revokeText}>Quitar acceso</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        />
+      </View>
+
+      <Toast message={toast?.msg ?? ''} visible={!!toast} type={toast?.type ?? 'success'} />
+    </View>
+  );
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <EmployeesScreen />
+    </RoleGuard>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: Colors.background },
+  content: {
+    flex: 1, padding: 16, gap: 12,
+    ...(Platform.OS === 'web' ? { maxWidth: 640, width: '100%', alignSelf: 'center' as const } : {}),
+  },
+  title: { fontSize: 22, fontWeight: '900', color: Colors.text },
+  subtitle: { fontSize: 13, color: Colors.textSecondary, lineHeight: 18 },
+  form: { gap: 8, paddingVertical: 12 },
+  input: {
+    backgroundColor: '#1a1a1a', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12,
+    color: Colors.text, fontSize: 15, borderWidth: 1, borderColor: Colors.border,
+  },
+  primaryBtn: {
+    backgroundColor: Colors.primary, borderRadius: 10, paddingVertical: 14, alignItems: 'center',
+  },
+  primaryBtnText: { color: '#0a0a0a', fontWeight: '800', fontSize: 15 },
+  disabled: { opacity: 0.5 },
+  row: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14,
+    borderBottomWidth: 1, borderBottomColor: Colors.border,
+  },
+  rowName: { fontSize: 15, fontWeight: '700', color: Colors.text },
+  rowEmail: { fontSize: 12, color: Colors.textSecondary },
+  revokeBtn: {
+    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
+    borderWidth: 1, borderColor: Colors.error,
+  },
+  revokeText: { fontSize: 12, color: Colors.error, fontWeight: '700' },
+  empty: { fontSize: 14, color: Colors.textSecondary, paddingVertical: 24, textAlign: 'center' },
+});
+```
+
+Si `lib/firebase.ts` no exporta `auth` o `app`, añadirlos a sus exports; ambos objetos ya existen en el módulo.
+
+- [ ] **Step 6: Verificar tipos y correr toda la suite**
+
+Run: `npx tsc --noEmit && npx vitest run`
+Expected: sin errores de tipos y **toda la suite en verde** (unit, rules y functions).
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add hooks/useDashboardStats.ts app/\(admin\)/employees.tsx lib/firebase.ts tests/unit/statsRange.test.ts
+git commit -m "feat: dashboard sobre agregados diarios y pantalla de gestión de empleados"
+```
+
+---
+
+## Task 15: Despliegue por fases y verificación final
+
+El orden importa: publicar reglas antes de que existan los claims deja a la dueña sin escritura en Storage.
+
+**Files:**
+- Create: `docs/operaciones/despliegue-o1.md`
+- Modify: `GO-LIVE.md`
+
+**Interfaces:**
+- Consumes: todo lo anterior.
+- Produces: el registro de evidencia que cierra los 22 criterios del spec.
+
+- [ ] **Step 1: Correr la suite completa y guardar la evidencia**
+
+```bash
+npx vitest run 2>&1 | tee /tmp/o1-suite.txt
+```
+
+Expected: todo en verde. **Si algo falla, la tarea se detiene aquí.** El criterio de terminado es la salida en verde, no la afirmación de que funciona.
+
+- [ ] **Step 2: Escribir el runbook de despliegue**
+
+Crear `docs/operaciones/despliegue-o1.md`:
+
+```markdown
+# Despliegue de O1 — identidad y RLS
+
+Seis pasos. Cada uno se verifica antes de pasar al siguiente. Cada uno se
+revierte publicando la versión anterior de su artefacto.
+
+## 1. Funciones de claims
+
+    npm --prefix functions run build
+    firebase deploy --only functions:syncRoleClaim
+
+Verificar: cambiar el nombre de un usuario de prueba en Firestore y comprobar
+en los logs que `syncRoleClaim` corrió sin error.
+
+## 2. Backfill de claims
+
+    npx tsx scripts/backfillRoleClaims.ts --dry-run   # revisar la lista
+    npx tsx scripts/backfillRoleClaims.ts
+
+Verificar: la dueña debe quedar con `role: 'admin'` y `admin: true`.
+
+    firebase auth:export /tmp/users.json --format=json
+    grep -c '"role":"admin"' /tmp/users.json
+
+## 3. Callables y triggers
+
+    firebase deploy --only functions
+
+Verificar: `firebase functions:list` muestra `advanceOrderStatus`, `cancelOrder`,
+`createEmployee`, `setUserRole`, `aggregateOrderStats` y `reconcileDailyStats`.
+
+## 4. Reglas (aceptando claim nuevo y legado)
+
+    firebase deploy --only firestore:rules,storage
+
+Verificar desde la app en producción: la dueña sigue pudiendo subir una imagen
+al menú y ver el dashboard.
+
+## 5. Cliente
+
+    npx expo export -p web    # Vercel lo construye solo al hacer push
+
+Verificar el recorrido manual completo del Step 4 de esta tarea.
+
+## 6. Retirar el claim legado
+
+Solo después de 24 h con el paso 4 estable, para que ningún token en
+circulación siga dependiendo de `admin`.
+
+En `firestore.rules` y `storage.rules`, dejar `isAdmin()` como:
+
+    request.auth.token.role == 'admin'
+
+En `functions/src/syncRoleClaim.ts`, dejar de escribir el claim `admin`.
+Redesplegar reglas y funciones, y correr `npx vitest run tests/rules/` con el
+caso «el claim legado sigue funcionando» ya eliminado de la suite.
+
+## Políticas TTL
+
+Ver `docs/operaciones/ttl-firestore.md`. Aplicar después del paso 3.
+```
+
+- [ ] **Step 3: Actualizar `GO-LIVE.md`**
+
+En la sección «✅ Ya hecho (endurecimiento)», añadir:
+
+```markdown
+- **O1 — identidad y RLS de empleados** (ver `docs/superpowers/specs/2026-07-30-o1-identidad-y-rls-design.md`):
+  rol `employee`; autorización de lectura por custom claim; toda mutación de
+  pedidos por callable con máquina de estados y auditoría; agregados diarios
+  idempotentes que sustituyen el escaneo de pedidos del dashboard.
+```
+
+Y en la sección «3) App Check», añadir al inicio:
+
+```markdown
+> ⚠️ Sin App Check, las Cloud Functions aceptan invocaciones de cualquier
+> origen. Fallan rápido y no filtran datos, pero consumen invocaciones. El
+> spec de O1 lo declara como hueco abierto, no resuelto. Candidato a O5.
+```
+
+- [ ] **Step 4: Recorrido manual con las tres cuentas**
+
+Contra los emuladores, con la app en web. Marcar cada uno:
+
+- [ ] La dueña entra y aterriza en el Dashboard, con las siete entradas de navegación.
+- [ ] El empleado entra y aterriza en Pedidos, viendo solo Pedidos, Caja y Perfil.
+- [ ] El empleado abre `/(admin)/index` escribiendo la URL: ve «Sin acceso», no cifras.
+- [ ] El empleado abre `/(admin)/employees` por URL: ve «Sin acceso».
+- [ ] El empleado avanza un pedido de `paid` a `preparing` y se refleja en tiempo real.
+- [ ] El empleado cancela un pedido: sin motivo se rechaza; con motivo funciona.
+- [ ] El empleado cobra en efectivo desde Caja y el pedido aparece en la cola.
+- [ ] La dueña ve la pestaña «Completados»; el empleado no la tiene.
+- [ ] La dueña da de alta un empleado y llega el correo (visible en la UI del emulador de Auth).
+- [ ] La dueña le quita el acceso: el empleado deja de poder actuar.
+- [ ] Con el WiFi apagado, la cola sigue en pantalla y avanzar un pedido muestra el mensaje de sin conexión.
+- [ ] Un cliente inicia sesión y sigue viendo solo su propia área, sin cambios.
+
+- [ ] **Step 5: Verificar los 22 criterios del spec**
+
+Recorrer la sección 10 del spec y marcar la evidencia de cada uno:
+
+| Criterios | Evidencia |
+|---|---|
+| 1–8 (reglas) | `npx vitest run tests/rules/` |
+| 9–15 (callables) | `npx vitest run tests/functions/` |
+| 16–19 (agregados) | `tests/functions/aggregateOrderStats.test.ts` y `reconcileDailyStats.test.ts` |
+| 20 (TTL) | salida de `gcloud firestore fields list --filter="ttlConfig:*"` |
+| 21 (minInstances) | `firebase functions:list` más la latencia del primer cobro medida |
+| 22 (índices) | `firestore.indexes.json` sin cambios desde el inicio de O1 |
+
+- [ ] **Step 6: Commit final y rama lista**
+
+```bash
+git add docs/operaciones/despliegue-o1.md GO-LIVE.md
+git commit -m "docs: runbook de despliegue de O1 y actualización del GO-LIVE"
+```
+
+---
+
+## Auto-revisión del plan contra el spec
+
+**1. Cobertura del spec.** Cada sección tiene tarea:
+
+| Sección del spec | Tareas |
+|---|---|
+| 3 · Modelo de identidad y matriz | 2, 3, 4, 5 |
+| 4 · Reglas de Firestore y Storage | 4, 5 |
+| 5 · Mutaciones por callable y auditoría | 6, 7, 8, 9 |
+| 6 · Agregados del dashboard | 10, 11, 14 |
+| 7 · Cliente | 12, 13, 14 |
+| 8 · Errores y casos límite | 6 (concurrencia), 12 (claim, revocación), 13 (sin conexión) |
+| 9 · Orden de despliegue | 15 |
+| 10 · Criterios de aceptación 1–22 | 4, 5, 6, 7, 8, 9, 10, 11, 15 |
+| 11 · Justificación de seguridad | 4, 5, 6 (`requireRole` lee Firestore, no el claim) |
+| 12 · Justificación de escalabilidad | 11 (TTL), 14 (agregados), 6 y 9 (`minInstances`) |
+
+**2. Huecos encontrados y cerrados durante la revisión:**
+
+- El spec no decía **quién envía** el correo de contraseña. El Admin SDK solo genera enlaces; se resolvió en la Tarea 8 delegando el envío al SDK cliente en la Tarea 14.
+- El spec no contemplaba que `tx.set()` con claves tipo `'byStatus.paid'` **no anida**: crea un campo con punto en el nombre. Corregido en la Tarea 10, Step 8, con un test que lo detecta.
+- El spec no mencionaba que filtrar la lista de pestañas **desalinea los índices** del `TabBar`, que hoy navega por posición. Resuelto en la Tarea 12, Step 10, mapeando contra `props.state.routes`.
+- El spec no fijaba qué pasa si la dueña se degrada a sí misma. La Tarea 8 lo prohíbe: un error de dedo dejaría el panel sin administración.
+
+**3. Consistencia de tipos.** `Actor` (Tarea 6) se consume igual en 7, 8 y 9. `Contribution` (Tarea 10) se consume en 11. `AdminNavItem` (Tarea 12) se consume en 12 y 13. `ACTIVE_STATUSES` existe en tres copias deliberadas —`functions/src/lib/orderStatus.ts`, `activeStatuses()` en `firestore.rules` y `lib/orderActions.ts`— porque las reglas no pueden importar TypeScript; cada copia lleva un comentario que apunta a las otras dos, y la Tarea 13 documenta el síntoma de la desincronización (`permission-denied` en la consulta del empleado).
+
+**4. Sin marcadores de posición.** Ningún paso dice «añadir validación» o «manejar errores» sin mostrar el código.
+
