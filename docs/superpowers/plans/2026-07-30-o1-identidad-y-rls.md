@@ -2251,7 +2251,7 @@ npm --prefix functions run build
 Reiniciar emuladores, luego:
 
 Run: `npx vitest run tests/functions/manageUsers.test.ts`
-Expected: **13 passed**.
+Expected: **12 passed**.
 
 - [ ] **Step 6: Commit**
 
@@ -2600,7 +2600,7 @@ export function buildDelta(
 - [ ] **Step 4: Correr el test para verificar que pasa**
 
 Run: `npx vitest run tests/unit/statsDelta.test.ts`
-Expected: **13 passed**.
+Expected: **12 passed**.
 
 - [ ] **Step 5: Escribir el test de integración del trigger**
 
