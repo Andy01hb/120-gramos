@@ -8,5 +8,5 @@ export { stripeWebhook } from './stripeWebhook';
 export { notifyOrderReady } from './notifyOrderReady';
 export { createCounterOrder } from './createCounterOrder';
 export { clipWebhook } from './clipWebhook';
-export { syncAdminClaim } from './syncAdminClaim';
+export { syncRoleClaim } from './syncRoleClaim';
 export { setStripeConfig } from './setStripeConfig';
