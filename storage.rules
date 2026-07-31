@@ -1,8 +1,11 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Durante la migración se aceptan los dos claims. El legado `admin` se
-    // retira en el paso 6 del despliegue, junto con el de firestore.rules.
+    // Las consultas cruzadas Storage→Firestore resultaron poco fiables en
+    // este proyecto, así que el rol se lee directo del custom claim del
+    // token (lo fija syncRoleClaim). Durante la migración se aceptan los
+    // dos claims; el legado `admin` se retira en el paso 6 del despliegue,
+    // junto con el de firestore.rules.
     function isAdmin() {
       return request.auth != null &&
         (request.auth.token.role == 'admin' || request.auth.token.admin == true);

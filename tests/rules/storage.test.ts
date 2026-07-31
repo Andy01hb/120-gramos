@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, it } from 'vitest';
-import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { assertFails, assertSucceeds, type RulesTestEnvironment, type RulesTestContext } from '@firebase/rules-unit-testing';
 import { getBytes, ref, uploadBytes } from 'firebase/storage';
 import { makeTestEnv, asAdmin, asCustomer, asEmployee, asGuest } from '../helpers/emulator';
 
@@ -26,15 +26,23 @@ describe('reglas de Storage', () => {
     await assertSucceeds(uploadBytes(ref(asAdmin(env).storage(), 'home/nuevo.png'), PNG));
   });
 
-  it('el empleado NO puede subir imágenes', async () => {
-    await assertFails(uploadBytes(ref(asEmployee(env).storage(), 'menu/pirata.png'), PNG));
-    await assertFails(uploadBytes(ref(asEmployee(env).storage(), 'home/pirata.png'), PNG));
-  });
+  // Matriz completa: las tres rutas de escritura solo-admin contra los tres
+  // actores sin permiso. Cada celda es un caso nombrado para que, si una ruta
+  // quedara mal protegida, el nombre del test que falla la señale sin ambigüedad.
+  const paths = ['menu', 'banners', 'home'] as const;
+  const unauthorized: Array<[string, (env: RulesTestEnvironment) => RulesTestContext]> = [
+    ['el empleado', (e) => asEmployee(e)],
+    ['el cliente', (e) => asCustomer(e)],
+    ['el invitado', (e) => asGuest(e)],
+  ];
 
-  it('el cliente y el invitado tampoco', async () => {
-    await assertFails(uploadBytes(ref(asCustomer(env, 'cli1').storage(), 'menu/pirata.png'), PNG));
-    await assertFails(uploadBytes(ref(asGuest(env).storage(), 'menu/pirata.png'), PNG));
-  });
+  for (const path of paths) {
+    for (const [actorName, actorFn] of unauthorized) {
+      it(`${actorName} NO puede subir a ${path}/`, async () => {
+        await assertFails(uploadBytes(ref(actorFn(env).storage(), `${path}/pirata.png`), PNG));
+      });
+    }
+  }
 
   it('el claim legado sigue funcionando durante la migración', async () => {
     const legacy = env.authenticatedContext('viejo-admin', { admin: true });

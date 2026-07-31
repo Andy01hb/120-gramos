@@ -46,6 +46,15 @@ describe('reglas de stats, users, settings y config', () => {
       await assertSucceeds(getDocs(collection(asAdmin(env).firestore(), 'stats')));
     });
 
+    // El comodín recursivo {doc=**} existe para que el acceso de la dueña se
+    // propague a subcolecciones como markers/. Si se degradara a {doc} simple,
+    // estos dos casos fallarían aunque el resto de la suite siguiera en verde.
+    it('la dueña sí lee los marcadores de idempotencia', async () => {
+      const db = asAdmin(env).firestore();
+      await assertSucceeds(getDoc(doc(db, 'stats/daily-2026-07-30/markers/evt-1')));
+      await assertSucceeds(getDocs(collection(db, 'stats/daily-2026-07-30/markers')));
+    });
+
     it('nadie escribe stats desde el cliente, ni la dueña', async () => {
       await assertFails(setDoc(doc(asAdmin(env).firestore(), 'stats/daily-2026-07-30'), { totalRevenue: 0 }));
       await assertFails(setDoc(doc(asEmployee(env).firestore(), 'stats/daily-2026-07-30'), { totalRevenue: 0 }));
