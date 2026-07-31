@@ -10,3 +10,4 @@ export { createCounterOrder } from './createCounterOrder';
 export { clipWebhook } from './clipWebhook';
 export { syncRoleClaim } from './syncRoleClaim';
 export { setStripeConfig } from './setStripeConfig';
+export { advanceOrderStatus } from './advanceOrderStatus';
