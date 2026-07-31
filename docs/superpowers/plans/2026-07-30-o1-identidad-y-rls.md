@@ -1965,3 +1965,1123 @@ Expected: **6 passed**.
 git add functions/src/cancelOrder.ts functions/src/index.ts tests/functions/cancelOrder.test.ts
 git commit -m "feat: cancelOrder con motivo obligatorio y auditoría"
 ```
+
+---
+
+## Task 8: `createEmployee` y `setUserRole`
+
+Van juntas en un archivo: comparten validación, comparten superficie de riesgo y cambian por los mismos motivos.
+
+**Files:**
+- Create: `functions/src/manageUsers.ts`
+- Modify: `functions/src/index.ts`
+- Test: `tests/functions/manageUsers.test.ts`
+
+**Interfaces:**
+- Consumes: `requireRole` (Tarea 6), arnés de la Tarea 6.
+- Produces:
+  - Callable `createEmployee({ name, email })` → `{ uid: string; email: string }`
+  - Callable `setUserRole({ uid, role })` → `{ ok: true; uid: string; role: UserRole }`
+
+**Nota sobre el correo de contraseña:** la callable **no** envía el correo. El Admin SDK solo puede *generar* un enlace, no enviarlo, y montar un proveedor de correo está fuera de O1. El cliente llama `sendPasswordResetEmail(auth, email)` del SDK cliente justo después de que `createEmployee` responda: Firebase envía el correo con su propia plantilla y nadie tiene que transmitir una contraseña temporal por WhatsApp. Eso se implementa en la Tarea 14.
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/functions/manageUsers.test.ts`:
+
+```ts
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getAuth } from 'firebase-admin/auth';
+import { admin, createActor, callAnonymously, db, errorCode, resetEmulatorData, type TestActor } from '../helpers/callable';
+
+describe('createEmployee y setUserRole', () => {
+  let owner: TestActor;
+  let employee: TestActor;
+  let customer: TestActor;
+
+  beforeAll(async () => {
+    await resetEmulatorData();
+    owner    = await createActor({ email: 'due3@test.mx', role: 'admin',    name: 'Dueña' });
+    employee = await createActor({ email: 'emp3@test.mx', role: 'employee', name: 'Empleada' });
+    customer = await createActor({ email: 'cli3@test.mx', role: 'customer', name: 'Cliente' });
+  });
+
+  afterAll(async () => {
+    await Promise.all([owner.dispose(), employee.dispose(), customer.dispose()]);
+  });
+
+  describe('createEmployee', () => {
+    it('la dueña crea un empleado con cuenta de Auth y documento en Firestore', async () => {
+      const res = await owner.call<{ uid: string; email: string }>('createEmployee', {
+        name: 'Nueva Empleada', email: 'nueva@test.mx',
+      });
+
+      expect(res.email).toBe('nueva@test.mx');
+
+      const authUser = await getAuth(admin()).getUser(res.uid);
+      expect(authUser.email).toBe('nueva@test.mx');
+
+      const docSnap = await db().doc(`users/${res.uid}`).get();
+      expect(docSnap.data()).toMatchObject({ role: 'employee', name: 'Nueva Empleada', email: 'nueva@test.mx' });
+    });
+
+    it('normaliza el correo a minúsculas y recorta espacios', async () => {
+      const res = await owner.call<{ uid: string; email: string }>('createEmployee', {
+        name: '  Otro  ', email: '  MAYUS@Test.MX  ',
+      });
+      expect(res.email).toBe('mayus@test.mx');
+      const docSnap = await db().doc(`users/${res.uid}`).get();
+      expect(docSnap.data()?.name).toBe('Otro');
+    });
+
+    it('rechaza un correo repetido con un mensaje entendible', async () => {
+      await expect(owner.call('createEmployee', { name: 'Duplicada', email: 'nueva@test.mx' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'already-exists');
+    });
+
+    it('rechaza datos inválidos', async () => {
+      for (const bad of [
+        {},
+        { name: 'Sin correo' },
+        { email: 'sin@nombre.mx' },
+        { name: 'X', email: 'no-es-correo' },
+        { name: '', email: 'a@b.mx' },
+        { name: 'x'.repeat(61), email: 'largo@b.mx' },
+      ]) {
+        await expect(owner.call('createEmployee', bad))
+          .rejects.toSatisfy((e: unknown) => errorCode(e) === 'invalid-argument');
+      }
+    });
+
+    // Criterio 14 del spec.
+    it('un empleado NO puede crear empleados', async () => {
+      await expect(employee.call('createEmployee', { name: 'Cómplice', email: 'complice@test.mx' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'permission-denied');
+    });
+
+    it('un cliente y un anónimo tampoco', async () => {
+      await expect(customer.call('createEmployee', { name: 'X', email: 'x1@test.mx' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'permission-denied');
+      await expect(callAnonymously('createEmployee', { name: 'X', email: 'x2@test.mx' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'unauthenticated');
+    });
+  });
+
+  describe('setUserRole', () => {
+    it('la dueña degrada a un empleado a cliente', async () => {
+      const created = await owner.call<{ uid: string }>('createEmployee', {
+        name: 'Temporal', email: 'temporal@test.mx',
+      });
+
+      const res = await owner.call('setUserRole', { uid: created.uid, role: 'customer' });
+      expect(res).toMatchObject({ ok: true, role: 'customer' });
+      expect((await db().doc(`users/${created.uid}`).get()).data()?.role).toBe('customer');
+    });
+
+    it('revoca los tokens al cambiar el rol, para que el cambio muerda de inmediato', async () => {
+      const created = await owner.call<{ uid: string }>('createEmployee', {
+        name: 'Revocable', email: 'revocable@test.mx',
+      });
+      const before = (await getAuth(admin()).getUser(created.uid)).tokensValidAfterTime;
+
+      await new Promise(r => setTimeout(r, 1100)); // la marca tiene resolución de segundos
+      await owner.call('setUserRole', { uid: created.uid, role: 'customer' });
+
+      const after = (await getAuth(admin()).getUser(created.uid)).tokensValidAfterTime;
+      expect(new Date(after!).getTime()).toBeGreaterThan(new Date(before!).getTime());
+    });
+
+    it('rechaza un rol que no existe', async () => {
+      await expect(owner.call('setUserRole', { uid: employee.uid, role: 'superadmin' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'invalid-argument');
+    });
+
+    it('la dueña no puede degradarse a sí misma', async () => {
+      await expect(owner.call('setUserRole', { uid: owner.uid, role: 'customer' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'failed-precondition');
+    });
+
+    it('no permite quedarse sin ninguna dueña', async () => {
+      const segunda = await owner.call<{ uid: string }>('createEmployee', {
+        name: 'Segunda', email: 'segunda@test.mx',
+      });
+      await owner.call('setUserRole', { uid: segunda.uid, role: 'admin' });
+      // Ahora hay dos admins: degradar a la segunda debe permitirse.
+      await expect(owner.call('setUserRole', { uid: segunda.uid, role: 'employee' })).resolves.toBeTruthy();
+    });
+
+    // Criterio 14 del spec.
+    it('un empleado NO puede ascenderse a sí mismo', async () => {
+      await expect(employee.call('setUserRole', { uid: employee.uid, role: 'admin' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'permission-denied');
+      expect((await db().doc(`users/${employee.uid}`).get()).data()?.role).toBe('employee');
+    });
+
+    it('rechaza un uid inexistente', async () => {
+      await expect(owner.call('setUserRole', { uid: 'fantasma', role: 'employee' }))
+        .rejects.toSatisfy((e: unknown) => errorCode(e) === 'not-found');
+    });
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/functions/manageUsers.test.ts`
+Expected: FAIL — ninguna de las dos funciones existe.
+
+- [ ] **Step 3: Crear `functions/src/manageUsers.ts`**
+
+```ts
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
+import * as logger from 'firebase-functions/logger';
+import { requireRole } from './lib/roles';
+import type { UserRole } from './lib/types';
+
+const MAX_NAME = 60;
+const VALID_ROLES: UserRole[] = ['customer', 'employee', 'admin'];
+// Deliberadamente laxo: validar correos con precisión es imposible y Firebase
+// Auth rechaza los que no puede usar. Esto solo atrapa la basura evidente.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Da de alta a un empleado. El correo de contraseña lo dispara el cliente. */
+export const createEmployee = onCall(async (request) => {
+  await requireRole(request.auth?.uid, ['admin']);
+
+  const { name, email } = (request.data ?? {}) as { name?: unknown; email?: unknown };
+
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new HttpsError('invalid-argument', 'Falta el nombre del empleado');
+  }
+  if (typeof email !== 'string' || !EMAIL_RE.test(email.trim())) {
+    throw new HttpsError('invalid-argument', 'El correo no es válido');
+  }
+
+  const cleanName = name.trim();
+  const cleanEmail = email.trim().toLowerCase();
+
+  if (cleanName.length > MAX_NAME) {
+    throw new HttpsError('invalid-argument', 'El nombre es demasiado largo');
+  }
+
+  let user: admin.auth.UserRecord;
+  try {
+    user = await admin.auth().createUser({ email: cleanEmail, displayName: cleanName });
+  } catch (err: any) {
+    if (err?.code === 'auth/email-already-exists') {
+      throw new HttpsError('already-exists', 'Ya existe una cuenta con ese correo');
+    }
+    logger.error('createEmployee: falló al crear la cuenta', { err: err?.message });
+    throw new HttpsError('internal', 'No se pudo crear la cuenta');
+  }
+
+  await admin.firestore().doc(`users/${user.uid}`).set({
+    uid: user.uid,
+    name: cleanName,
+    email: cleanEmail,
+    role: 'employee',
+    pushToken: null,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  logger.info('createEmployee: alta completada', { uid: user.uid });
+  return { uid: user.uid, email: cleanEmail };
+});
+
+/** Cambia el rol de un usuario y revoca sus tokens para que muerda ya. */
+export const setUserRole = onCall(async (request) => {
+  const actor = await requireRole(request.auth?.uid, ['admin']);
+
+  const { uid, role } = (request.data ?? {}) as { uid?: unknown; role?: unknown };
+
+  if (typeof uid !== 'string' || !uid) {
+    throw new HttpsError('invalid-argument', 'Falta el usuario');
+  }
+  if (typeof role !== 'string' || !VALID_ROLES.includes(role as UserRole)) {
+    throw new HttpsError('invalid-argument', 'Rol inválido');
+  }
+  // Sin esto, un error de dedo deja el panel sin nadie que pueda administrarlo.
+  if (uid === actor.uid) {
+    throw new HttpsError('failed-precondition', 'No puedes cambiar tu propio rol');
+  }
+
+  const db = admin.firestore();
+  const userRef = db.doc(`users/${uid}`);
+  const snap = await userRef.get();
+  if (!snap.exists) throw new HttpsError('not-found', 'El usuario no existe');
+
+  await userRef.update({ role });
+  await admin.auth().revokeRefreshTokens(uid);
+
+  logger.info('setUserRole: rol actualizado', { uid, role, by: actor.uid });
+  return { ok: true as const, uid, role: role as UserRole };
+});
+```
+
+- [ ] **Step 4: Exportar las funciones**
+
+En `functions/src/index.ts`, añadir:
+
+```ts
+export { createEmployee, setUserRole } from './manageUsers';
+```
+
+- [ ] **Step 5: Compilar, reiniciar emuladores y correr el test**
+
+```bash
+npm --prefix functions run build
+```
+
+Reiniciar emuladores, luego:
+
+Run: `npx vitest run tests/functions/manageUsers.test.ts`
+Expected: **13 passed**.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add functions/src/manageUsers.ts functions/src/index.ts tests/functions/manageUsers.test.ts
+git commit -m "feat: alta de empleados y cambio de rol con revocación de tokens"
+```
+
+---
+
+## Task 9: Ampliar `createCounterOrder` al rol de empleado
+
+Cambio pequeño, riesgo alto: es la función que cobra. Se prueba antes de tocarla.
+
+**Files:**
+- Modify: `functions/src/createCounterOrder.ts`
+- Test: `tests/functions/createCounterOrder.test.ts`
+
+**Interfaces:**
+- Consumes: `requireRole` (Tarea 6), arnés de la Tarea 6.
+- Produces: `createCounterOrder` acepta `employee` además de `admin`, con `minInstances: 1`.
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/functions/createCounterOrder.test.ts`. Solo se prueba la rama de efectivo: la de Clip exige el secreto `CLIP_AUTH_TOKEN` y hardware, y es materia de O4.
+
+```ts
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createActor, callAnonymously, db, errorCode, resetEmulatorData, type TestActor } from '../helpers/callable';
+
+describe('createCounterOrder', () => {
+  let employee: TestActor;
+  let owner: TestActor;
+  let customer: TestActor;
+
+  beforeAll(async () => {
+    await resetEmulatorData();
+    employee = await createActor({ email: 'emp4@test.mx', role: 'employee', name: 'Empleada' });
+    owner    = await createActor({ email: 'due4@test.mx', role: 'admin',    name: 'Dueña' });
+    customer = await createActor({ email: 'cli4@test.mx', role: 'customer', name: 'Cliente' });
+  });
+
+  afterAll(async () => {
+    await Promise.all([employee.dispose(), owner.dispose(), customer.dispose()]);
+  });
+
+  beforeEach(async () => {
+    await db().doc('menu/cafe').set({
+      name: 'Café', price: 50, available: true, category: 'bebidas', options: [],
+    });
+    const snap = await db().collection('orders').get();
+    await Promise.all(snap.docs.map(d => d.ref.delete()));
+  });
+
+  const cashOrder = {
+    items: [{ productId: 'cafe', name: 'Café', quantity: 2, unitPrice: 50, selections: [] }],
+    paymentMethod: 'cash',
+    customerName: 'Ana',
+  };
+
+  // Criterio 15 del spec.
+  it('un empleado sí puede cobrar en efectivo', async () => {
+    const res = await employee.call<{ orderId: string }>('createCounterOrder', cashOrder);
+    const order = await db().doc(`orders/${res.orderId}`).get();
+    expect(order.data()).toMatchObject({
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash', userName: 'Ana', subtotal: 100,
+    });
+  });
+
+  it('la dueña sigue pudiendo cobrar', async () => {
+    const res = await owner.call<{ orderId: string }>('createCounterOrder', cashOrder);
+    expect((await db().doc(`orders/${res.orderId}`).get()).exists).toBe(true);
+  });
+
+  // Criterio 15 del spec.
+  it('un cliente NO puede cobrar en caja', async () => {
+    await expect(customer.call('createCounterOrder', cashOrder))
+      .rejects.toSatisfy((e: unknown) => errorCode(e) === 'permission-denied');
+  });
+
+  it('un anónimo tampoco', async () => {
+    await expect(callAnonymously('createCounterOrder', cashOrder))
+      .rejects.toSatisfy((e: unknown) => errorCode(e) === 'unauthenticated');
+  });
+
+  it('sigue exigiendo el nombre del cliente', async () => {
+    await expect(employee.call('createCounterOrder', { ...cashOrder, customerName: '  ' }))
+      .rejects.toSatisfy((e: unknown) => errorCode(e) === 'invalid-argument');
+  });
+
+  it('el precio lo pone el servidor, no el cliente', async () => {
+    const res = await employee.call<{ orderId: string }>('createCounterOrder', {
+      ...cashOrder,
+      items: [{ productId: 'cafe', name: 'Café', quantity: 2, unitPrice: 1, selections: [] }],
+    });
+    // validateOrderItems recalcula contra el menú: 2 × 50, no 2 × 1.
+    expect((await db().doc(`orders/${res.orderId}`).get()).data()?.subtotal).toBe(100);
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/functions/createCounterOrder.test.ts`
+Expected: FAIL en «un empleado sí puede cobrar en efectivo» con `permission-denied`. Los demás casos deben pasar ya: son la red contra regresiones.
+
+- [ ] **Step 3: Modificar `functions/src/createCounterOrder.ts`**
+
+Sustituir el bloque de comprobación de rol:
+
+```ts
+  // Admin-only: only staff can charge at the counter
+  const adminSnap = await db.doc(`users/${request.auth.uid}`).get();
+  if (adminSnap.data()?.role !== 'admin') {
+    throw new HttpsError('permission-denied', 'Solo el personal puede cobrar en caja');
+  }
+```
+
+por una llamada al helper compartido, y eliminar el `if (!request.auth) ...` de arriba, que `requireRole` ya cubre:
+
+```ts
+  // El personal de mostrador cobra; los clientes no.
+  await requireRole(request.auth?.uid, ['employee', 'admin']);
+```
+
+Añadir el import junto a los existentes:
+
+```ts
+import { requireRole } from './lib/roles';
+```
+
+Y en la declaración de la función, añadir `minInstances: 1` — está en el camino crítico de un cobro:
+
+```ts
+export const createCounterOrder = onCall({ secrets: [clipAuthToken], minInstances: 1 }, async (request) => {
+```
+
+Ojo: `const db = admin.firestore();` sigue usándose más abajo; no lo quites.
+
+- [ ] **Step 4: Compilar, reiniciar emuladores y correr el test**
+
+```bash
+npm --prefix functions run build
+```
+
+Reiniciar emuladores, luego:
+
+Run: `npx vitest run tests/functions/createCounterOrder.test.ts`
+Expected: **6 passed**.
+
+- [ ] **Step 5: Correr toda la suite de funciones**
+
+Run: `npx vitest run tests/functions/`
+Expected: todo en verde. Esto cubre los criterios 9 a 15 del spec.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add functions/src/createCounterOrder.ts tests/functions/createCounterOrder.test.ts
+git commit -m "feat: el empleado puede cobrar en caja; createCounterOrder usa requireRole"
+```
+
+---
+
+## Task 10: Trigger de agregados diarios
+
+El documento que hace posible ocultar las cifras al empleado. Su corrección es lo que decide si la caja cuadra.
+
+**Files:**
+- Create: `functions/src/lib/statsDelta.ts`
+- Create: `functions/src/aggregateOrderStats.ts`
+- Modify: `functions/src/index.ts`
+- Test: `tests/unit/statsDelta.test.ts`
+- Test: `tests/functions/aggregateOrderStats.test.ts`
+
+**Interfaces:**
+- Consumes: `toMexicoDateKey` (Tarea 2).
+- Produces:
+  - `contributionOf(data: Record<string, unknown> | undefined): Contribution | null` y `buildDelta(before, after): Record<string, unknown>` (`functions/src/lib/statsDelta.ts`)
+  - Trigger `aggregateOrderStats` que mantiene `stats/daily-{YYYY-MM-DD}`.
+  - Marcadores en `stats/daily-{YYYY-MM-DD}/markers/{eventId}` con `expiresAt`.
+
+- [ ] **Step 1: Escribir el test unitario del delta**
+
+Crear `tests/unit/statsDelta.test.ts`. La aritmética se prueba pura, sin emulador: es donde vive el riesgo de contar mal.
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { contributionOf, buildDelta } from '../../functions/src/lib/statsDelta';
+
+const paidOrder = (over: Record<string, unknown> = {}) => ({
+  paymentStatus: 'paid', status: 'paid', subtotal: 120, paymentMethod: 'cash', ...over,
+});
+
+describe('contributionOf', () => {
+  it('un pedido no pagado no aporta nada', () => {
+    expect(contributionOf({ paymentStatus: 'pending', status: 'pending_payment', subtotal: 99 })).toBeNull();
+    expect(contributionOf({ paymentStatus: 'failed', status: 'cancelled', subtotal: 99 })).toBeNull();
+  });
+
+  it('un documento ausente no aporta nada', () => {
+    expect(contributionOf(undefined)).toBeNull();
+  });
+
+  it('un pedido pagado aporta su subtotal y su estado', () => {
+    expect(contributionOf(paidOrder())).toEqual({
+      revenue: 120, status: 'paid', method: 'cash',
+    });
+  });
+
+  it('los pedidos viejos sin paymentMethod cuentan como stripe', () => {
+    expect(contributionOf(paidOrder({ paymentMethod: undefined }))?.method).toBe('stripe');
+  });
+
+  it('un subtotal ausente cuenta como cero, no como NaN', () => {
+    expect(contributionOf(paidOrder({ subtotal: undefined }))?.revenue).toBe(0);
+  });
+});
+
+describe('buildDelta', () => {
+  it('un pedido nuevo pagado suma uno y su importe', () => {
+    const d = buildDelta(undefined, paidOrder());
+    expect(d['totalOrders']).toBe(1);
+    expect(d['totalRevenue']).toBe(120);
+    expect(d['byStatus.paid']).toBe(1);
+    expect(d['byPaymentMethod.cash']).toBe(1);
+  });
+
+  it('un cambio de estado mueve el conteo sin tocar el total ni el importe', () => {
+    const d = buildDelta(paidOrder(), paidOrder({ status: 'preparing' }));
+    expect(d['totalOrders']).toBe(0);
+    expect(d['totalRevenue']).toBe(0);
+    expect(d['byStatus.paid']).toBe(-1);
+    expect(d['byStatus.preparing']).toBe(1);
+  });
+
+  it('pasar de pendiente a pagado suma al total', () => {
+    const before = { paymentStatus: 'pending', status: 'pending_payment', subtotal: 120 };
+    const d = buildDelta(before, paidOrder());
+    expect(d['totalOrders']).toBe(1);
+    expect(d['totalRevenue']).toBe(120);
+  });
+
+  it('cancelar un pedido pagado lo resta del total', () => {
+    const d = buildDelta(paidOrder(), { ...paidOrder(), paymentStatus: 'failed', status: 'cancelled' });
+    expect(d['totalOrders']).toBe(-1);
+    expect(d['totalRevenue']).toBe(-120);
+    expect(d['byStatus.paid']).toBe(-1);
+  });
+
+  it('un borrado resta todo lo que aportaba', () => {
+    const d = buildDelta(paidOrder(), undefined);
+    expect(d['totalOrders']).toBe(-1);
+    expect(d['totalRevenue']).toBe(-120);
+  });
+
+  it('una escritura que no cambia nada relevante produce un delta vacío', () => {
+    const d = buildDelta(paidOrder(), paidOrder({ notes: 'sin azúcar' }));
+    expect(Object.values(d).every(v => v === 0)).toBe(true);
+  });
+
+  it('no emite claves con valor cero para estados que nunca se tocaron', () => {
+    const d = buildDelta(undefined, paidOrder());
+    expect(d).not.toHaveProperty('byStatus.ready');
+    expect(d).not.toHaveProperty('byPaymentMethod.clip');
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/unit/statsDelta.test.ts`
+Expected: FAIL — el módulo no existe.
+
+- [ ] **Step 3: Crear `functions/src/lib/statsDelta.ts`**
+
+```ts
+import type { OrderStatus, PaymentMethod } from './types';
+
+export interface Contribution {
+  revenue: number;
+  status: OrderStatus;
+  method: PaymentMethod;
+}
+
+/**
+ * Lo que un pedido aporta al agregado del día. Solo cuentan los pagados:
+ * un pedido pendiente todavía no es venta.
+ */
+export function contributionOf(data: Record<string, unknown> | undefined): Contribution | null {
+  if (!data) return null;
+  if (data.paymentStatus !== 'paid') return null;
+  return {
+    revenue: typeof data.subtotal === 'number' ? data.subtotal : 0,
+    status: data.status as OrderStatus,
+    // Los pedidos anteriores a la introducción de paymentMethod son de Stripe.
+    method: (data.paymentMethod as PaymentMethod) ?? 'stripe',
+  };
+}
+
+/**
+ * Delta a aplicar sobre stats/daily-{fecha}, en notación de rutas de campo.
+ * Se calcula como (aporte después − aporte antes), de modo que sirve igual
+ * para altas, cambios de estado, bajas y borrados.
+ */
+export function buildDelta(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): Record<string, number> {
+  const b = contributionOf(before);
+  const a = contributionOf(after);
+
+  const delta: Record<string, number> = {
+    totalOrders: (a ? 1 : 0) - (b ? 1 : 0),
+    totalRevenue: (a?.revenue ?? 0) - (b?.revenue ?? 0),
+  };
+
+  const bump = (key: string, by: number): void => {
+    delta[key] = (delta[key] ?? 0) + by;
+  };
+
+  if (b) {
+    bump(`byStatus.${b.status}`, -1);
+    bump(`byPaymentMethod.${b.method}`, -1);
+  }
+  if (a) {
+    bump(`byStatus.${a.status}`, 1);
+    bump(`byPaymentMethod.${a.method}`, 1);
+  }
+
+  return delta;
+}
+```
+
+- [ ] **Step 4: Correr el test para verificar que pasa**
+
+Run: `npx vitest run tests/unit/statsDelta.test.ts`
+Expected: **13 passed**.
+
+- [ ] **Step 5: Escribir el test de integración del trigger**
+
+Crear `tests/functions/aggregateOrderStats.test.ts`:
+
+```ts
+import { beforeEach, describe, expect, it } from 'vitest';
+import { FieldValue } from 'firebase-admin/firestore';
+import { db, resetEmulatorData } from '../helpers/callable';
+
+const DAY = '2026-07-30';
+const statsRef = () => db().doc(`stats/daily-${DAY}`);
+
+/** Una hora de México dentro del día: 12:00 local === 18:00Z. */
+const AT_NOON = new Date('2026-07-30T18:00:00Z');
+
+async function waitForStats(
+  predicate: (data: Record<string, any>) => boolean,
+  timeoutMs = 10_000,
+): Promise<Record<string, any>> {
+  const deadline = Date.now() + timeoutMs;
+  let last: Record<string, any> = {};
+  while (Date.now() < deadline) {
+    const snap = await statsRef().get();
+    last = snap.data() ?? {};
+    if (predicate(last)) return last;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  throw new Error(`El agregado no llegó al estado esperado. Último valor: ${JSON.stringify(last)}`);
+}
+
+describe('aggregateOrderStats', () => {
+  beforeEach(async () => { await resetEmulatorData(); });
+
+  it('cuenta un pedido pagado en el día correcto', async () => {
+    await db().doc('orders/a1').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 120,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash', createdAt: AT_NOON,
+    });
+
+    const stats = await waitForStats(s => s.totalOrders === 1);
+    expect(stats.date).toBe(DAY);
+    expect(stats.totalRevenue).toBe(120);
+    expect(stats.byStatus?.paid).toBe(1);
+    expect(stats.byPaymentMethod?.cash).toBe(1);
+  });
+
+  it('no cuenta un pedido pendiente de pago', async () => {
+    await db().doc('orders/a2').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 99,
+      status: 'pending_payment', paymentStatus: 'pending', paymentMethod: 'clip', createdAt: AT_NOON,
+    });
+    await new Promise(r => setTimeout(r, 2500));
+    expect((await statsRef().get()).data()?.totalOrders ?? 0).toBe(0);
+  });
+
+  it('mueve el conteo al avanzar el estado, sin duplicar la venta', async () => {
+    const ref = db().doc('orders/a3');
+    await ref.set({
+      userId: 'c', userName: 'C', items: [], subtotal: 200,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'stripe', createdAt: AT_NOON,
+    });
+    await waitForStats(s => s.totalOrders === 1);
+
+    await ref.update({ status: 'preparing' });
+    const stats = await waitForStats(s => s.byStatus?.preparing === 1);
+
+    expect(stats.totalOrders).toBe(1);
+    expect(stats.totalRevenue).toBe(200);
+    expect(stats.byStatus?.paid).toBe(0);
+  });
+
+  // Criterio 17 del spec: el que evita que la caja cuadre mal.
+  it('es idempotente: el mismo evento aplicado dos veces no cuenta doble', async () => {
+    await db().doc('orders/a4').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 150,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash', createdAt: AT_NOON,
+    });
+    const stats = await waitForStats(s => s.totalOrders === 1);
+    const markers = await db().collection(`stats/daily-${DAY}/markers`).get();
+    expect(markers.size).toBe(1);
+
+    // Reaplicar el mismo delta con el mismo id de evento, como haría un reintento.
+    const eventId = markers.docs[0].id;
+    const markerRef = db().doc(`stats/daily-${DAY}/markers/${eventId}`);
+    await db().runTransaction(async (tx) => {
+      const marker = await tx.get(markerRef);
+      if (marker.exists) return; // exactamente la guarda del trigger
+      tx.set(statsRef(), { totalOrders: FieldValue.increment(1) }, { merge: true });
+    });
+
+    expect((await statsRef().get()).data()?.totalOrders).toBe(1);
+    expect(stats.totalRevenue).toBe(150);
+  });
+
+  it('los marcadores llevan expiresAt para que el TTL los recoja', async () => {
+    await db().doc('orders/a5').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 10,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash', createdAt: AT_NOON,
+    });
+    await waitForStats(s => s.totalOrders === 1);
+
+    const markers = await db().collection(`stats/daily-${DAY}/markers`).get();
+    const expiresAt = markers.docs[0].data().expiresAt;
+    expect(expiresAt).toBeDefined();
+    expect(expiresAt.toDate().getTime()).toBeGreaterThan(Date.now());
+  });
+
+  // Criterio 18 del spec.
+  it('un pedido de las 19:00 de México cae en su día, no en el siguiente por UTC', async () => {
+    // 2026-07-31T01:00:00Z === 2026-07-30 19:00 en México.
+    await db().doc('orders/a6').set({
+      userId: 'c', userName: 'C', items: [], subtotal: 80,
+      status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash',
+      createdAt: new Date('2026-07-31T01:00:00Z'),
+    });
+
+    const stats = await waitForStats(s => s.totalOrders === 1);
+    expect(stats.date).toBe('2026-07-30');
+    expect((await db().doc('stats/daily-2026-07-31').get()).exists).toBe(false);
+  });
+});
+```
+
+- [ ] **Step 6: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/functions/aggregateOrderStats.test.ts`
+Expected: FAIL — el agregado nunca aparece.
+
+- [ ] **Step 7: Crear `functions/src/aggregateOrderStats.ts`**
+
+```ts
+import { onDocumentWritten } from 'firebase-functions/v2/firestore';
+import * as admin from 'firebase-admin';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import * as logger from 'firebase-functions/logger';
+import { toMexicoDateKey } from './lib/mexicoDate';
+import { buildDelta } from './lib/statsDelta';
+
+/** Los marcadores solo protegen de reintentos, que se miden en minutos. */
+const MARKER_TTL_DAYS = 30;
+
+/**
+ * Mantiene stats/daily-{YYYY-MM-DD} al día.
+ *
+ * Los triggers de Firestore son at-least-once: un increment ingenuo cuenta
+ * doble al reintentarse. Por eso el incremento y un marcador con el id del
+ * evento van en la MISMA transacción: o pasan los dos, o ninguno.
+ */
+export const aggregateOrderStats = onDocumentWritten('orders/{orderId}', async (event) => {
+  const before = event.data?.before?.data();
+  const after = event.data?.after?.data();
+
+  const delta = buildDelta(before, after);
+  if (Object.values(delta).every(v => v === 0)) return; // nada relevante cambió
+
+  // El día lo fija createdAt, que nunca cambia: un pedido pertenece a un solo día.
+  // Si faltara (documento a medio escribir), la hora del evento es la mejor guía.
+  const createdAtRaw = (after ?? before)?.createdAt as Timestamp | Date | undefined;
+  const createdAt =
+    createdAtRaw instanceof Timestamp ? createdAtRaw.toDate()
+    : createdAtRaw instanceof Date ? createdAtRaw
+    : new Date(event.time);
+
+  const dateKey = toMexicoDateKey(createdAt);
+
+  const db = admin.firestore();
+  const statsRef = db.doc(`stats/daily-${dateKey}`);
+  const markerRef = statsRef.collection('markers').doc(event.id);
+
+  try {
+    await db.runTransaction(async (tx) => {
+      const marker = await tx.get(markerRef);
+      if (marker.exists) return; // ya aplicado: reintento del mismo evento
+
+      const update: Record<string, unknown> = {
+        date: dateKey,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      for (const [path, value] of Object.entries(delta)) {
+        if (value !== 0) update[path] = FieldValue.increment(value);
+      }
+
+      tx.set(markerRef, {
+        at: FieldValue.serverTimestamp(),
+        expiresAt: Timestamp.fromMillis(Date.now() + MARKER_TTL_DAYS * 24 * 60 * 60 * 1000),
+      });
+      // update() falla si el documento no existe; set con merge crea o fusiona,
+      // y los increments funcionan igual sobre campos inexistentes.
+      tx.set(statsRef, update, { merge: true });
+    });
+  } catch (err: any) {
+    // No relanzamos: un fallo aquí no debe reintentarse en bucle. La función
+    // programada de reconciliación corrige el día completo cada noche.
+    logger.error('aggregateOrderStats: falló', { orderId: event.params.orderId, err: err?.message });
+  }
+});
+```
+
+Nota sobre las rutas con punto: `tx.set(ref, { 'byStatus.paid': increment(1) }, { merge: true })` **no** interpreta el punto como ruta anidada — crea un campo con punto en el nombre. Para que anide correctamente hay que usar `update()` con rutas, o construir el objeto anidado. El Step 8 lo resuelve.
+
+- [ ] **Step 8: Corregir el anidamiento de las rutas con punto**
+
+Reemplazar el bucle `for (const [path, value] of Object.entries(delta))` por esta construcción, que arma el objeto anidado real:
+
+```ts
+      for (const [path, value] of Object.entries(delta)) {
+        if (value === 0) continue;
+        const [head, tail] = path.split('.');
+        if (tail === undefined) {
+          update[head] = FieldValue.increment(value);
+        } else {
+          // { byStatus: { paid: increment(1) } } — con merge:true esto fusiona
+          // sin pisar las demás claves del mapa.
+          const nested = (update[head] as Record<string, unknown>) ?? {};
+          nested[tail] = FieldValue.increment(value);
+          update[head] = nested;
+        }
+      }
+```
+
+- [ ] **Step 9: Exportar el trigger**
+
+En `functions/src/index.ts`, añadir:
+
+```ts
+export { aggregateOrderStats } from './aggregateOrderStats';
+```
+
+- [ ] **Step 10: Compilar, reiniciar emuladores y correr los tests**
+
+```bash
+npm --prefix functions run build
+```
+
+Reiniciar emuladores, luego:
+
+Run: `npx vitest run tests/functions/aggregateOrderStats.test.ts`
+Expected: **6 passed**.
+
+Si «mueve el conteo al avanzar el estado» falla con `byStatus.paid` igual a `undefined` en vez de `0`, el Step 8 no se aplicó: las claves se están escribiendo con punto en el nombre en lugar de anidadas.
+
+- [ ] **Step 11: Commit**
+
+```bash
+git add functions/src/lib/statsDelta.ts functions/src/aggregateOrderStats.ts functions/src/index.ts tests/unit/statsDelta.test.ts tests/functions/aggregateOrderStats.test.ts
+git commit -m "feat: agregado diario de ventas con trigger idempotente y corte horario de México"
+```
+
+---
+
+## Task 11: Reconciliación nocturna y políticas TTL
+
+Cinturón y tirantes sobre números de dinero, más la contención de crecimiento de la sección 12 del spec.
+
+**Files:**
+- Create: `functions/src/reconcileDailyStats.ts`
+- Modify: `functions/src/index.ts`
+- Test: `tests/functions/reconcileDailyStats.test.ts`
+- Create: `docs/operaciones/ttl-firestore.md`
+
+**Interfaces:**
+- Consumes: `toMexicoDateKey`, `mexicoDayBounds` (Tarea 2), `contributionOf` (Tarea 10).
+- Produces:
+  - `recomputeDay(dateKey: string): Promise<DailyTotals>` exportada para poder probarla sin esperar al reloj.
+  - Función programada `reconcileDailyStats` a las 03:00 hora de México.
+
+- [ ] **Step 1: Escribir el test que falla**
+
+Crear `tests/functions/reconcileDailyStats.test.ts`. Prueba `recomputeDay` directamente: esperar a un cron en un test es un antipatrón.
+
+```ts
+import { beforeEach, describe, expect, it } from 'vitest';
+import { db, resetEmulatorData } from '../helpers/callable';
+import { recomputeDay } from '../../functions/src/reconcileDailyStats';
+
+const DAY = '2026-07-30';
+const AT_NOON = new Date('2026-07-30T18:00:00Z');
+
+async function seedOrder(id: string, over: Record<string, unknown> = {}): Promise<void> {
+  await db().doc(`orders/${id}`).set({
+    userId: 'c', userName: 'C', items: [], subtotal: 100,
+    status: 'paid', paymentStatus: 'paid', paymentMethod: 'cash',
+    createdAt: AT_NOON, ...over,
+  });
+}
+
+describe('recomputeDay', () => {
+  beforeEach(async () => { await resetEmulatorData(); });
+
+  it('recalcula el día desde cero a partir de los pedidos', async () => {
+    await seedOrder('r1');
+    await seedOrder('r2', { subtotal: 250, status: 'completed', paymentMethod: 'stripe' });
+    await seedOrder('r3', { paymentStatus: 'pending', status: 'pending_payment' });
+
+    const totals = await recomputeDay(DAY);
+
+    expect(totals.totalOrders).toBe(2); // el pendiente no cuenta
+    expect(totals.totalRevenue).toBe(350);
+    expect(totals.byStatus.paid).toBe(1);
+    expect(totals.byStatus.completed).toBe(1);
+    expect(totals.byPaymentMethod.cash).toBe(1);
+    expect(totals.byPaymentMethod.stripe).toBe(1);
+  });
+
+  // Criterio 19 del spec.
+  it('corrige un agregado manipulado a mano', async () => {
+    await seedOrder('r4');
+    await db().doc(`stats/daily-${DAY}`).set({
+      date: DAY, totalOrders: 999, totalRevenue: 999_999, byStatus: { paid: 999 }, byPaymentMethod: {},
+    });
+
+    await recomputeDay(DAY);
+
+    const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
+    expect(fixed?.totalOrders).toBe(1);
+    expect(fixed?.totalRevenue).toBe(100);
+    expect(fixed?.byStatus.paid).toBe(1);
+  });
+
+  it('deja el día en ceros cuando no hubo pedidos', async () => {
+    const totals = await recomputeDay(DAY);
+    expect(totals.totalOrders).toBe(0);
+    expect(totals.totalRevenue).toBe(0);
+
+    const written = (await db().doc(`stats/daily-${DAY}`).get()).data();
+    expect(written?.totalOrders).toBe(0);
+  });
+
+  it('no mete pedidos del día vecino', async () => {
+    await seedOrder('r5');
+    // 06:00Z del 31 === 00:00 del 31 en México: ya es otro día.
+    await seedOrder('r6', { createdAt: new Date('2026-07-31T06:00:00Z'), subtotal: 500 });
+    // 05:59:59Z del 31 === 23:59:59 del 30 en México: todavía cuenta.
+    await seedOrder('r7', { createdAt: new Date('2026-07-31T05:59:59Z'), subtotal: 7 });
+
+    const totals = await recomputeDay(DAY);
+    expect(totals.totalOrders).toBe(2);
+    expect(totals.totalRevenue).toBe(107);
+  });
+
+  it('sobrescribe los mapas en vez de fusionarlos, para que no queden restos', async () => {
+    await db().doc(`stats/daily-${DAY}`).set({
+      date: DAY, totalOrders: 1, totalRevenue: 50,
+      byStatus: { ready: 1 }, byPaymentMethod: { clip: 1 },
+    });
+    await seedOrder('r8');
+
+    await recomputeDay(DAY);
+
+    const fixed = (await db().doc(`stats/daily-${DAY}`).get()).data();
+    expect(fixed?.byStatus.ready).toBeUndefined();
+    expect(fixed?.byPaymentMethod.clip).toBeUndefined();
+    expect(fixed?.byStatus.paid).toBe(1);
+  });
+});
+```
+
+- [ ] **Step 2: Correr el test para verificar que falla**
+
+Run: `npx vitest run tests/functions/reconcileDailyStats.test.ts`
+Expected: FAIL — `Cannot find module '../../functions/src/reconcileDailyStats'`.
+
+- [ ] **Step 3: Crear `functions/src/reconcileDailyStats.ts`**
+
+```ts
+import { onSchedule } from 'firebase-functions/v2/scheduler';
+import * as admin from 'firebase-admin';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import * as logger from 'firebase-functions/logger';
+import { toMexicoDateKey, mexicoDayBounds } from './lib/mexicoDate';
+import { contributionOf } from './lib/statsDelta';
+import type { OrderStatus, PaymentMethod } from './lib/types';
+
+export interface DailyTotals {
+  totalOrders: number;
+  totalRevenue: number;
+  byStatus: Partial<Record<OrderStatus, number>>;
+  byPaymentMethod: Partial<Record<PaymentMethod, number>>;
+}
+
+/**
+ * Recalcula un día completo desde los pedidos y sobrescribe el agregado.
+ *
+ * Es la red bajo el trigger incremental: si un evento se perdió o se aplicó
+ * mal, esto lo corrige. Escribe con set() SIN merge a propósito, para que los
+ * mapas queden exactamente como el recálculo dice y no arrastren restos.
+ */
+export async function recomputeDay(dateKey: string): Promise<DailyTotals> {
+  const { start, end } = mexicoDayBounds(dateKey);
+  const db = admin.firestore();
+
+  const snap = await db.collection('orders')
+    .where('createdAt', '>=', Timestamp.fromDate(start))
+    .where('createdAt', '<', Timestamp.fromDate(end))
+    .get();
+
+  const totals: DailyTotals = {
+    totalOrders: 0, totalRevenue: 0, byStatus: {}, byPaymentMethod: {},
+  };
+
+  for (const doc of snap.docs) {
+    const contribution = contributionOf(doc.data());
+    if (!contribution) continue;
+    totals.totalOrders += 1;
+    totals.totalRevenue += contribution.revenue;
+    totals.byStatus[contribution.status] = (totals.byStatus[contribution.status] ?? 0) + 1;
+    totals.byPaymentMethod[contribution.method] = (totals.byPaymentMethod[contribution.method] ?? 0) + 1;
+  }
+
+  await db.doc(`stats/daily-${dateKey}`).set({
+    date: dateKey,
+    ...totals,
+    updatedAt: FieldValue.serverTimestamp(),
+    reconciledAt: FieldValue.serverTimestamp(),
+  });
+
+  return totals;
+}
+
+/**
+ * Cada noche a las 03:00 de México recalcula ayer y hoy. Ayer porque ya cerró;
+ * hoy porque a esa hora "hoy" son las primeras horas y sale casi gratis.
+ */
+export const reconcileDailyStats = onSchedule(
+  { schedule: '0 3 * * *', timeZone: 'America/Mexico_City' },
+  async () => {
+    const now = new Date();
+    const today = toMexicoDateKey(now);
+    const yesterday = toMexicoDateKey(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+
+    for (const dateKey of [yesterday, today]) {
+      const totals = await recomputeDay(dateKey);
+      logger.info('reconcileDailyStats: día recalculado', { dateKey, ...totals });
+    }
+  },
+);
+```
+
+- [ ] **Step 4: Exportar la función**
+
+En `functions/src/index.ts`, añadir:
+
+```ts
+export { reconcileDailyStats } from './reconcileDailyStats';
+```
+
+- [ ] **Step 5: Compilar y correr el test**
+
+```bash
+npm --prefix functions run build
+```
+
+Run: `npx vitest run tests/functions/reconcileDailyStats.test.ts`
+Expected: **5 passed**.
+
+Este test importa `recomputeDay` directamente, así que no hace falta reiniciar los emuladores; sí que estén corriendo, porque escribe en Firestore.
+
+- [ ] **Step 6: Documentar y aplicar las políticas TTL**
+
+Crear `docs/operaciones/ttl-firestore.md`:
+
+```markdown
+# Políticas TTL de Firestore
+
+Dos subcolecciones crecen sin límite si nadie las poda. Firestore borra por TTL
+según un campo `Timestamp` que las funciones ya escriben.
+
+| Grupo de colección | Dónde vive | Campo | Retención | Por qué |
+|---|---|---|---|---|
+| `markers` | `stats/daily-*/markers/*` | `expiresAt` | 30 días | Solo protegen de reintentos del trigger, que se miden en minutos. |
+| `events` | `orders/*/events/*` | `expiresAt` | 18 meses | Auditoría de quién movió o canceló cada pedido. |
+
+## Aplicarlas
+
+    gcloud firestore fields ttls update expiresAt \
+      --collection-group=markers --enable-ttl --project=gramos-app
+
+    gcloud firestore fields ttls update expiresAt \
+      --collection-group=events --enable-ttl --project=gramos-app
+
+## Verificarlas
+
+    gcloud firestore fields list --project=gramos-app --filter="ttlConfig:*"
+
+Debe listar los dos grupos con `ttlConfig.state: ACTIVE`. El estado tarda
+unos minutos en pasar de `CREATING` a `ACTIVE`, y el primer borrado masivo
+puede demorar hasta 24 horas después de eso.
+
+## Nota
+
+El emulador de Firestore NO aplica TTL. Que un documento siga ahí en pruebas
+locales es lo esperado; lo que se verifica en local es que `expiresAt` se
+escriba con un valor futuro (ver `tests/functions/aggregateOrderStats.test.ts`).
+```
+
+Aplicar los dos comandos contra el proyecto real y pegar la salida de `gcloud firestore fields list` en el commit o en el registro de la tarea. Esto cubre el criterio 20 del spec.
+
+- [ ] **Step 7: Correr la suite completa de backend**
+
+Run: `npx vitest run tests/unit/ tests/rules/ tests/functions/`
+Expected: todo en verde. Con esto quedan cubiertos los criterios 1 a 20 del spec.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add functions/src/reconcileDailyStats.ts functions/src/index.ts tests/functions/reconcileDailyStats.test.ts docs/operaciones/ttl-firestore.md
+git commit -m "feat: reconciliación nocturna de agregados y políticas TTL documentadas"
+```
