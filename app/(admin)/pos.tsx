@@ -8,12 +8,14 @@ import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { db, app } from '../../lib/firebase';
 import { useMenu } from '../../hooks/useMenu';
+import { useAuth } from '../../contexts/AuthContext';
 import { Colors } from '../../constants/colors';
 import type { MenuItem, OrderItem, OptionSelection, ProductOption } from '../../types';
 
 type Method = 'clip' | 'cash';
 
 export default function PosScreen() {
+  const { isAdmin } = useAuth();
   const { items: menu } = useMenu();
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [customerName, setCustomerName] = useState('');
@@ -96,8 +98,12 @@ export default function PosScreen() {
   async function saveSerial() {
     const s = serialDraft.trim();
     if (!s) return;
-    await setDoc(doc(db, 'config', 'clip'), { serialNumberPos: s, updatedAt: serverTimestamp() }, { merge: true });
-    setEditingSerial(false);
+    try {
+      await setDoc(doc(db, 'config', 'clip'), { serialNumberPos: s, updatedAt: serverTimestamp() }, { merge: true });
+      setEditingSerial(false);
+    } catch (e: any) {
+      notify('err', 'No se pudo guardar el número de serie. ' + (e?.message ?? 'Intenta de nuevo.'));
+    }
   }
 
   async function charge() {
@@ -230,28 +236,37 @@ export default function PosScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Terminal serial config (only relevant for Clip) */}
+            {/* Terminal serial config (only relevant for Clip). El empleado
+                cobra con la terminal que la dueña configuró, pero no puede
+                cambiar a qué terminal van los cobros: config/* es de
+                escritura solo-admin. */}
             {method === 'clip' && (
               <View style={styles.serialBox}>
-                {editingSerial || !clipSerial ? (
-                  <View style={styles.serialEditRow}>
-                    <TextInput
-                      style={styles.serialInput}
-                      value={serialDraft}
-                      onChangeText={setSerialDraft}
-                      placeholder="Nº de serie de la terminal Clip"
-                      placeholderTextColor={Colors.textSecondary}
-                      autoCapitalize="characters"
-                    />
-                    <TouchableOpacity style={styles.serialSave} onPress={saveSerial}>
-                      <Text style={styles.serialSaveText}>Guardar</Text>
+                {isAdmin ? (
+                  editingSerial || !clipSerial ? (
+                    <View style={styles.serialEditRow}>
+                      <TextInput
+                        style={styles.serialInput}
+                        value={serialDraft}
+                        onChangeText={setSerialDraft}
+                        placeholder="Nº de serie de la terminal Clip"
+                        placeholderTextColor={Colors.textSecondary}
+                        autoCapitalize="characters"
+                      />
+                      <TouchableOpacity style={styles.serialSave} onPress={saveSerial}>
+                        <Text style={styles.serialSaveText}>Guardar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <TouchableOpacity style={styles.serialView} onPress={() => setEditingSerial(true)}>
+                      <Text style={styles.serialLabel}>Terminal: <Text style={styles.serialValue}>{clipSerial}</Text></Text>
+                      <Text style={styles.serialEdit}>cambiar</Text>
                     </TouchableOpacity>
-                  </View>
+                  )
+                ) : clipSerial ? (
+                  <Text style={styles.serialLabel}>Terminal: <Text style={styles.serialValue}>{clipSerial}</Text></Text>
                 ) : (
-                  <TouchableOpacity style={styles.serialView} onPress={() => setEditingSerial(true)}>
-                    <Text style={styles.serialLabel}>Terminal: <Text style={styles.serialValue}>{clipSerial}</Text></Text>
-                    <Text style={styles.serialEdit}>cambiar</Text>
-                  </TouchableOpacity>
+                  <Text style={styles.serialLabel}>Aún no hay una terminal Clip configurada. Pide a la dueña que la configure.</Text>
                 )}
               </View>
             )}

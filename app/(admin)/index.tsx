@@ -7,9 +7,18 @@ import type { StatPeriod } from '../../hooks/useDashboardStats';
 import { useMenu } from '../../hooks/useMenu';
 import { useStand } from '../../contexts/StandContext';
 import { useAdminOrders } from '../../hooks/useAdminOrders';
-import { setStandOpen, updateOrderStatus } from '../../lib/firestore';
+import { setStandOpen } from '../../lib/firestore';
+import { advanceOrder, describeOrderError } from '../../lib/orderActions';
 import { OrderCard } from '../../components/admin/OrderCard';
+import { RoleGuard } from '../../components/admin/RoleGuard';
+import { Toast } from '../../components/ui/Toast';
 import { Colors } from '../../constants/colors';
+import type { OrderStatus } from '../../types';
+
+const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
+  paid: 'preparing',
+  preparing: 'ready',
+};
 
 const PERIODS: { key: StatPeriod; label: string }[] = [
   { key: 'today', label: 'Hoy' },
@@ -36,7 +45,7 @@ function KpiCard({ label, value, sub, accent = Colors.primary, onPress }: KpiCar
   );
 }
 
-export default function DashboardScreen() {
+function DashboardScreen() {
   const [period, setPeriod] = useState<StatPeriod>('today');
   const { stats, loading } = useDashboardStats(period);
   const { items } = useMenu();
@@ -46,6 +55,13 @@ export default function DashboardScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === 'web';
+  const [advancingId, setAdvancingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'error' | 'success' | 'info' } | null>(null);
+
+  function showToast(message: string, type: 'error' | 'success' | 'info' = 'info') {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 2500);
+  }
 
   const unavailableCount = items.filter(i => !i.available).length;
   const kpiColumns = isWeb && width > 900 ? 4 : isWeb ? 3 : 2;
@@ -56,9 +72,18 @@ export default function DashboardScreen() {
     await setStandOpen(!isOpen);
   }
 
-  async function handleAdvanceOrder(orderId: string, currentStatus: string) {
-    if (currentStatus === 'paid') await updateOrderStatus(orderId, 'preparing');
-    else if (currentStatus === 'preparing') await updateOrderStatus(orderId, 'ready');
+  async function handleAdvanceOrder(orderId: string, currentStatus: OrderStatus) {
+    const next = NEXT_STATUS[currentStatus];
+    if (!next || advancingId === orderId) return;
+    setAdvancingId(orderId);
+    try {
+      const { alreadyApplied } = await advanceOrder(orderId, currentStatus, next);
+      if (alreadyApplied) showToast('Este pedido ya estaba en ese estado.', 'info');
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
+    } finally {
+      setAdvancingId(null);
+    }
   }
 
   return (
@@ -99,6 +124,7 @@ export default function DashboardScreen() {
                     order={order}
                     onPress={() => router.push(`/(admin)/orders/${order.id}`)}
                     onAction={() => handleAdvanceOrder(order.id, order.status)}
+                    actionLoading={advancingId === order.id}
                   />
                 </View>
               ))}
@@ -170,7 +196,17 @@ export default function DashboardScreen() {
         </View>
 
       </ScrollView>
+
+      <Toast message={toast?.message ?? ''} visible={!!toast} type={toast?.type ?? 'info'} />
     </SafeAreaView>
+  );
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <DashboardScreen />
+    </RoleGuard>
   );
 }
 

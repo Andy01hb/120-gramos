@@ -1,8 +1,10 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
 import { validateOrderItems, OrderItem } from './validateOrderItems';
 import { clipAuthToken, clipWebhookUrl, clipCreatePayment } from './clipApi';
+import { requireRole } from './lib/roles';
 
 interface CounterOrderInput {
   items: OrderItem[];
@@ -20,16 +22,11 @@ interface CounterOrderInput {
  * Orders are written here with the Admin SDK (Firestore rules forbid client creates),
  * mirroring the Stripe webhook path.
  */
-export const createCounterOrder = onCall({ secrets: [clipAuthToken] }, async (request) => {
-  if (!request.auth) throw new HttpsError('unauthenticated', 'Debes iniciar sesión');
+export const createCounterOrder = onCall({ secrets: [clipAuthToken], minInstances: 1 }, async (request) => {
+  // El personal de mostrador cobra; los clientes no.
+  const actor = await requireRole(request.auth?.uid, ['employee', 'admin']);
 
   const db = admin.firestore();
-
-  // Admin-only: only staff can charge at the counter
-  const adminSnap = await db.doc(`users/${request.auth.uid}`).get();
-  if (adminSnap.data()?.role !== 'admin') {
-    throw new HttpsError('permission-denied', 'Solo el personal puede cobrar en caja');
-  }
 
   const { items, notes, paymentMethod, serialNumberPos, customerName } = request.data as CounterOrderInput;
 
@@ -47,15 +44,23 @@ export const createCounterOrder = onCall({ secrets: [clipAuthToken] }, async (re
   const orderRef = db.collection('orders').doc();
   const orderId = orderRef.id;
   const baseOrder = {
-    userId: request.auth.uid,
+    // Sin userId: el cliente de mostrador no tiene cuenta. NO poner aquí el
+    // uid de quien cobra (createdBy) — eso convertiría cada venta procesada
+    // en "propia" bajo la regla `userId == request.auth.uid`, dándole al
+    // empleado acceso permanente a su histórico completo, incluidos los
+    // pedidos ya completed/cancelled.
+    userId: null,
+    // Quién capturó el pedido en caja. Es auditoría de operación, no de
+    // propiedad: no aparece en ninguna condición de lectura de las reglas.
+    createdBy: actor.uid,
     userName: name,
     items,
     subtotal,
     notes: notes ?? null,
     paymentMethod,
     paymentIntentId: orderId,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   };
 
   // ── Cash: paid immediately ──────────────────────────────────────────────────
@@ -87,7 +92,7 @@ export const createCounterOrder = onCall({ secrets: [clipAuthToken] }, async (re
 
     await orderRef.update({
       clipRequestId: clipRes.pinpad_request_id,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
 
     return { orderId, paymentMethod, clipRequestId: clipRes.pinpad_request_id };
@@ -96,7 +101,7 @@ export const createCounterOrder = onCall({ secrets: [clipAuthToken] }, async (re
     await orderRef.update({
       status: 'cancelled',
       paymentStatus: 'failed',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     throw new HttpsError(
       'unavailable',

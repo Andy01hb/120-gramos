@@ -1,6 +1,9 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type UserRole = 'customer' | 'admin';
+export type UserRole = 'customer' | 'employee' | 'admin';
+
+/** Roles que pueden entrar al panel. */
+export type StaffRole = Extract<UserRole, 'employee' | 'admin'>;
 
 export interface AppUser {
   uid: string;
@@ -84,7 +87,21 @@ export type PaymentMethod = 'stripe' | 'clip' | 'cash';
 
 export interface Order {
   id: string;
-  userId: string;
+  /**
+   * Dueño de la cuenta que puede ver este pedido en su historial (regla
+   * `resource.data.userId == request.auth.uid`). `null` en los pedidos de
+   * mostrador: el cliente de mostrador no tiene cuenta, y el uid de quien
+   * cobró NO debe ir aquí (ver `createdBy`) — si lo hiciera, el empleado
+   * "sería dueño" de cada venta que procesa y podría releerlas para
+   * siempre, incluidas las ya `completed`/`cancelled`.
+   */
+  userId: string | null;
+  /**
+   * Uid del empleado o de la dueña que capturó el pedido en caja (POS).
+   * No otorga acceso de lectura por sí solo: no aparece en las reglas de
+   * `orders`. Ausente en pedidos de la app/web, donde el cliente es quien paga.
+   */
+  createdBy?: string;
   userName: string;
   items: OrderItem[];
   subtotal: number;
@@ -123,4 +140,25 @@ export interface StandSettings {
   location?: string;
   closedMessage?: string;
   updatedAt?: Timestamp | Date;
+}
+
+// ── Auditoría de pedidos ──────────────────────────────────────────────────────
+export interface OrderEvent {
+  at: Timestamp | Date;
+  by: string;          // uid de quien actuó
+  byName: string;      // nombre al momento del evento
+  from: OrderStatus;
+  to: OrderStatus;
+  reason?: string;     // obligatorio en cancelaciones
+  expiresAt: Timestamp | Date;
+}
+
+// ── Agregados diarios ─────────────────────────────────────────────────────────
+export interface DailyStats {
+  date: string;        // YYYY-MM-DD en America/Mexico_City
+  totalOrders: number;
+  totalRevenue: number;
+  byStatus: Partial<Record<OrderStatus, number>>;
+  byPaymentMethod: Partial<Record<PaymentMethod, number>>;
+  updatedAt: Timestamp | Date;
 }

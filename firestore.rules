@@ -2,33 +2,69 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // El rol se resuelve desde el custom claim: cero lecturas por evaluación.
+    // Durante la migración se acepta también el claim legado `admin`, que
+    // syncRoleClaim sigue escribiendo. Se retira en el paso 6 del despliegue.
     function isAdmin() {
-      return request.auth != null &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return signedIn() &&
+        (request.auth.token.role == 'admin' || request.auth.token.admin == true);
+    }
+
+    function isEmployee() {
+      return signedIn() && request.auth.token.role == 'employee';
+    }
+
+    function isStaff() {
+      return isAdmin() || isEmployee();
+    }
+
+    // Debe coincidir con ACTIVE_STATUSES en functions/src/lib/orderStatus.ts.
+    function activeStatuses() {
+      return ['pending_payment', 'paid', 'preparing', 'ready'];
     }
 
     match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      // Users can create their own document but only as 'customer', never as 'admin'
-      allow create: if request.auth != null && request.auth.uid == userId
+      // La dueña necesita listar usuarios para gestionar empleados.
+      allow read: if (signedIn() && request.auth.uid == userId) || isAdmin();
+      // Un usuario crea su propio documento, siempre como 'customer'.
+      allow create: if signedIn() && request.auth.uid == userId
         && request.resource.data.role == 'customer';
-      // Users can update their own document but cannot change role or createdAt
-      allow update: if request.auth != null && request.auth.uid == userId
+      // Puede editar su perfil, nunca su rol. El rol solo cambia por callable.
+      allow update: if signedIn() && request.auth.uid == userId
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'createdAt']);
+      allow delete: if false;
     }
 
     match /menu/{itemId} {
-      // Public so guests can browse the menu before signing in
+      // Público para que los invitados vean el menú antes de entrar.
       allow read: if true;
       allow write: if isAdmin();
     }
 
     match /orders/{orderId} {
-      allow read: if request.auth != null &&
-        (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if false;
-      allow update: if isAdmin();
+      allow read: if isAdmin()
+                || (isEmployee() && resource.data.status in activeStatuses())
+                || (signedIn() && resource.data.userId == request.auth.uid);
+      // Toda mutación pasa por Cloud Functions callable, que valida la
+      // transición y deja rastro de auditoría en la misma transacción.
+      allow write: if false;
+
+      // Las reglas no cascadean a subcolecciones: esto es obligatorio.
+      match /events/{eventId} {
+        allow read:  if isAdmin();
+        allow write: if false;
+      }
+    }
+
+    // El comodín recursivo cubre también stats/daily-{fecha}/markers/*.
+    // Sin él ese camino quedaría sin regla por omisión, no por decisión.
+    match /stats/{doc=**} {
+      allow read:  if isAdmin();
+      allow write: if false;
     }
 
     match /settings/{document} {
@@ -36,9 +72,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Admin-only config (e.g. Clip terminal serial). NOT publicly readable like settings/*.
+    // Config es de lectura de personal (el empleado necesita el serial de la
+    // terminal Clip para cobrar), pero escritura solo de la dueña. A
+    // diferencia de settings/*, NO es de lectura pública.
     match /config/{document} {
-      allow read, write: if isAdmin();
+      allow read: if isStaff();
+      allow write: if isAdmin();
     }
   }
 }

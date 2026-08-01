@@ -1,6 +1,6 @@
 import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
-import type { AppUser, Order, StandSettings } from '../types';
+import type { AppUser, StandSettings } from '../types';
 
 export async function getUser(uid: string): Promise<AppUser | null> {
   const snap = await getDoc(doc(db, 'users', uid));
@@ -13,10 +13,6 @@ export async function createUser(uid: string, data: Omit<AppUser, 'uid' | 'creat
 
 export async function updateUser(uid: string, data: { name: string }): Promise<void> {
   await updateDoc(doc(db, 'users', uid), data);
-}
-
-export async function updateOrderStatus(orderId: string, status: Order['status']): Promise<void> {
-  await updateDoc(doc(db, 'orders', orderId), { status, updatedAt: serverTimestamp() });
 }
 
 export async function setStandOpen(isOpen: boolean): Promise<void> {

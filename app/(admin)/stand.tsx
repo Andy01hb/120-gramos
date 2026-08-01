@@ -11,6 +11,7 @@ import { useCategories } from '../../hooks/useCategories';
 import { useMenu } from '../../hooks/useMenu';
 import { setStandOpen } from '../../lib/firestore';
 import { StandHoursEditor } from '../../components/admin/StandHoursEditor';
+import { RoleGuard } from '../../components/admin/RoleGuard';
 import Slider from '@react-native-community/slider';
 import { Colors } from '../../constants/colors';
 import { FONT_OPTIONS } from '../../lib/fonts';
@@ -533,7 +534,7 @@ function SectionEditorCard({ section, allItems, onUpdate, onDelete, onMoveUp, on
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
-export default function StandScreen() {
+function StandScreen() {
   const { isOpen, loading, settings } = useStand();
   const isAuto = settings?.mode === 'auto';
   const { images } = useCarousel();
@@ -762,6 +763,14 @@ export default function StandScreen() {
         )}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <StandScreen />
+    </RoleGuard>
   );
 }
 

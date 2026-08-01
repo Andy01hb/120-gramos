@@ -13,6 +13,16 @@ URLs de webhooks (estables):
 - Verificado: **ningún secreto** viaja en el bundle del cliente (solo llaves `EXPO_PUBLIC_*` publishable).
 - Consulta de pedidos activos (`useAdminOrders`) acotada por `status` → ya no lee todo el historial de pagadas.
 - Funciones desplegadas: `createPaymentIntent`, `stripeWebhook`, `notifyOrderReady`, `createCounterOrder`, `clipWebhook`.
+- **O1 — identidad y RLS de empleados** (ver `docs/superpowers/specs/2026-07-30-o1-identidad-y-rls-design.md`):
+  rol `employee`; autorización de lectura por custom claim; toda mutación de
+  pedidos por callable con máquina de estados y auditoría; agregados diarios
+  idempotentes que sustituyen el escaneo de pedidos del dashboard.
+  Implementado y verificado por 160 tests automatizados
+  (`tests/rules/`, `tests/functions/`, `tests/unit/`); runbook de despliegue en
+  `docs/operaciones/despliegue-o1.md`. **Aún no desplegado a `gramos-app`** —
+  ese runbook es lo que un humano ejecuta contra el proyecto real; el recorrido
+  manual con las tres cuentas y las políticas TTL quedan pendientes hasta que
+  eso ocurra.
 
 ---
 
@@ -62,6 +72,10 @@ URLs de webhooks (estables):
 > El `CLIP_WEBHOOK_URL` ya está fijado en `functions/.env` (no hace falta tocar el portal de Clip).
 
 ## 3) App Check (recomendado para producción)
+
+> ⚠️ Sin App Check, las Cloud Functions aceptan invocaciones de cualquier
+> origen. Fallan rápido y no filtran datos, pero consumen invocaciones. El
+> spec de O1 lo declara como hueco abierto, no resuelto. Candidato a O5.
 
 Evita que alguien llame tus Cloud Functions o lea Firestore fuera de tu app.
 1. Firebase Console → **App Check** → registra:
@@ -120,7 +134,7 @@ Hazlas en **modo prueba** (tarjeta `4242 4242 4242 4242`, fecha futura, CVC `123
 | 14 | Cliente intenta abrir pantallas admin | Bloqueado por RootGuard |
 | 15 | Cliente intenta leer pedidos de otro | Denegado por reglas |
 | 16 | Usuario nuevo no puede auto-asignarse `admin` | Denegado por reglas |
-| 17 | Llamar `createCounterOrder` sin ser admin | `permission-denied` |
+| 17 | Llamar `createCounterOrder` como empleado o dueña → éxito; como cliente o sin sesión → `permission-denied` | Desde la T9, el personal (empleado y dueña) cobra en caja; solo cliente/anónimo son rechazados |
 | 18 | Stand cerrado → cliente no puede ordenar | Botón deshabilitado |
 
 ### Multiplataforma

@@ -7,6 +7,7 @@ import { useRouter } from 'expo-router';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { db, app } from '../../lib/firebase';
+import { RoleGuard } from '../../components/admin/RoleGuard';
 import { Colors } from '../../constants/colors';
 
 const WEBHOOK_URL = 'https://us-central1-gramos-app.cloudfunctions.net/stripeWebhook';
@@ -19,7 +20,7 @@ interface StripeStatus {
   webhookConfigured?: boolean;
 }
 
-export default function PaymentsScreen() {
+function PaymentsScreen() {
   const router = useRouter();
   const [status, setStatus] = useState<StripeStatus | null>(null);
 
@@ -141,6 +142,14 @@ function Step({ n, t }: { n: string; t: string }) {
 function mask(k: string): string {
   if (k.length <= 12) return k;
   return `${k.slice(0, 8)}…${k.slice(-4)}`;
+}
+
+export default function Screen() {
+  return (
+    <RoleGuard requiredRole="admin">
+      <PaymentsScreen />
+    </RoleGuard>
+  );
 }
 
 const styles = StyleSheet.create({

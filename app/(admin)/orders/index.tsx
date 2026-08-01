@@ -1,13 +1,17 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAdminOrders } from '../../../hooks/useAdminOrders';
-import { updateOrderStatus, setStandOpen } from '../../../lib/firestore';
+import { setStandOpen } from '../../../lib/firestore';
 import { useStand } from '../../../contexts/StandContext';
+import { useAuth } from '../../../contexts/AuthContext';
+import { advanceOrder, describeOrderError, ACTIVE_STATUSES } from '../../../lib/orderActions';
+import { Toast } from '../../../components/ui/Toast';
 import { Colors } from '../../../constants/colors';
 import type { Order, OrderStatus } from '../../../types';
 
 type Tab = 'active' | 'done';
+type ToastState = { message: string; type: 'error' | 'success' | 'info' } | null;
 
 const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
   paid: 'preparing',
@@ -169,23 +173,83 @@ function startOfToday(): Date {
   return d;
 }
 
+/**
+ * Pedidos entregados/cancelados de hoy. Solo se monta para la dueña: la
+ * regla de Firestore le negaría la consulta entera a un empleado (evalúa
+ * `list` por documento devuelto, no filtra en silencio), así que ni siquiera
+ * se arma este listener fuera del rol admin.
+ */
+function DoneOrdersPane({ today, active, isWeb, onCountChange }: {
+  today: Date;
+  active: boolean;
+  isWeb: boolean;
+  onCountChange: (count: number) => void;
+}) {
+  const { orders, loading } = useAdminOrders(['completed', 'cancelled'], today);
+
+  useEffect(() => { onCountChange(orders.length); }, [orders.length]);
+
+  if (!active) return null;
+
+  return (
+    <FlatList
+      data={orders}
+      keyExtractor={o => o.id}
+      renderItem={({ item }) => <DoneOrderCard order={item} />}
+      contentContainerStyle={[styles.list, isWeb && styles.listWeb]}
+      ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+      ListEmptyComponent={
+        !loading ? (
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyIcon}>✓</Text>
+            <Text style={styles.emptyText}>Sin pedidos entregados hoy</Text>
+          </View>
+        ) : null
+      }
+    />
+  );
+}
+
 export default function AdminOrdersScreen() {
+  const { isAdmin } = useAuth();
+  // El toggle escribe settings/stand, que la regla solo permite a isAdmin().
+  // Sin este guard, el empleado lo toca y la escritura se rechaza en
+  // silencio: el catch de handleStandToggle usa Alert.alert, que en
+  // react-native-web es un no-op (ver la nota en pos.tsx). Coherente con la
+  // matriz de la sección 3 del spec: solo la dueña abre/cierra el stand.
   const [tab, setTab] = useState<Tab>('active');
   const today = useMemo(() => startOfToday(), []);
-  const { orders: activeOrders, loading: loadingActive } = useAdminOrders(['paid', 'preparing', 'ready']);
-  const { orders: doneOrders, loading: loadingDone } = useAdminOrders(['completed', 'cancelled'], today);
+  // El empleado no tiene pestaña de completados: la regla de Firestore le
+  // negaría la consulta entera, no le devolvería una lista vacía.
+  const tabs: Tab[] = isAdmin ? ['active', 'done'] : ['active'];
+  // ACTIVE_STATUSES es la misma lista que activeStatuses() en firestore.rules
+  // y ACTIVE_STATUSES en functions/src/lib/orderStatus.ts: ni el empleado ni
+  // la dueña consultan aquí fuera de ese conjunto.
+  const { orders: activeOrders, loading: loadingActive } = useAdminOrders(ACTIVE_STATUSES);
+  const [doneCount, setDoneCount] = useState(0);
   const { isOpen } = useStand();
-  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [toggling, setToggling] = useState(false);
+  const [toast, setToast] = useState<ToastState>(null);
   const isWeb = Platform.OS === 'web';
+
+  function showToast(message: string, type: 'error' | 'success' | 'info' = 'info') {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 2500);
+  }
 
   async function handleAction(order: Order) {
     const next = NEXT_STATUS[order.status];
-    if (!next) return;
-    setLoadingId(order.id);
-    try { await updateOrderStatus(order.id, next); }
-    catch { Alert.alert('Error', 'No se pudo actualizar el pedido.'); }
-    finally { setLoadingId(null); }
+    if (!next || busyId === order.id) return;
+    setBusyId(order.id);
+    try {
+      const { alreadyApplied } = await advanceOrder(order.id, order.status, next);
+      if (alreadyApplied) showToast('Este pedido ya estaba en ese estado.', 'info');
+    } catch (err) {
+      showToast(describeOrderError(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
   }
 
   async function handleStandToggle() {
@@ -196,65 +260,70 @@ export default function AdminOrdersScreen() {
     finally { setToggling(false); }
   }
 
-  const orders = tab === 'active' ? activeOrders : doneOrders;
-  const loading = tab === 'active' ? loadingActive : loadingDone;
-
   return (
     <SafeAreaView style={styles.safe}>
       <View style={[styles.header, isWeb && styles.headerWeb]}>
         <Text style={styles.title}>Pedidos</Text>
-        <TouchableOpacity
-          style={[styles.standToggle, isOpen ? styles.standOpen : styles.standClosed]}
-          onPress={handleStandToggle}
-          disabled={toggling}
-        >
-          <View style={[styles.dot, { backgroundColor: isOpen ? Colors.success : Colors.error }]} />
-          <Text style={[styles.standText, { color: isOpen ? Colors.success : Colors.error }]}>
-            {isOpen ? 'ABIERTO' : 'CERRADO'}
-          </Text>
-        </TouchableOpacity>
+        {isAdmin && (
+          <TouchableOpacity
+            style={[styles.standToggle, isOpen ? styles.standOpen : styles.standClosed]}
+            onPress={handleStandToggle}
+            disabled={toggling}
+          >
+            <View style={[styles.dot, { backgroundColor: isOpen ? Colors.success : Colors.error }]} />
+            <Text style={[styles.standText, { color: isOpen ? Colors.success : Colors.error }]}>
+              {isOpen ? 'ABIERTO' : 'CERRADO'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <View style={[styles.tabs, isWeb && styles.tabsWeb]}>
-        <TouchableOpacity
-          style={[styles.tab, tab === 'active' && styles.tabActive]}
-          onPress={() => setTab('active')}
-        >
-          <Text style={[styles.tabText, tab === 'active' && styles.tabTextActive]}>
-            Activos{activeOrders.length > 0 ? ` (${activeOrders.length})` : ''}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, tab === 'done' && styles.tabActive]}
-          onPress={() => setTab('done')}
-        >
-          <Text style={[styles.tabText, tab === 'done' && styles.tabTextActive]}>
-            Entregados hoy{doneOrders.length > 0 ? ` (${doneOrders.length})` : ''}
-          </Text>
-        </TouchableOpacity>
+        {tabs.map(t => (
+          <TouchableOpacity
+            key={t}
+            style={[styles.tab, tab === t && styles.tabActive]}
+            onPress={() => setTab(t)}
+          >
+            <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
+              {t === 'active'
+                ? `Activos${activeOrders.length > 0 ? ` (${activeOrders.length})` : ''}`
+                : `Entregados hoy${doneCount > 0 ? ` (${doneCount})` : ''}`}
+            </Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      <FlatList
-        data={orders}
-        keyExtractor={o => o.id}
-        renderItem={({ item }) =>
-          tab === 'active'
-            ? <ActiveOrderCard order={item} onAction={() => handleAction(item)} loading={loadingId === item.id} />
-            : <DoneOrderCard order={item} />
-        }
-        contentContainerStyle={[styles.list, isWeb && styles.listWeb]}
-        ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-        ListEmptyComponent={
-          !loading ? (
-            <View style={styles.emptyWrap}>
-              <Text style={styles.emptyIcon}>{tab === 'active' ? '☕' : '✓'}</Text>
-              <Text style={styles.emptyText}>
-                {tab === 'active' ? 'Sin pedidos activos' : 'Sin pedidos entregados hoy'}
-              </Text>
-            </View>
-          ) : null
-        }
-      />
+      {tab === 'active' && (
+        <FlatList
+          data={activeOrders}
+          keyExtractor={o => o.id}
+          renderItem={({ item }) => (
+            <ActiveOrderCard order={item} onAction={() => handleAction(item)} loading={busyId === item.id} />
+          )}
+          contentContainerStyle={[styles.list, isWeb && styles.listWeb]}
+          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+          ListEmptyComponent={
+            !loadingActive ? (
+              <View style={styles.emptyWrap}>
+                <Text style={styles.emptyIcon}>☕</Text>
+                <Text style={styles.emptyText}>Sin pedidos activos</Text>
+              </View>
+            ) : null
+          }
+        />
+      )}
+
+      {isAdmin && (
+        <DoneOrdersPane
+          today={today}
+          active={tab === 'done'}
+          isWeb={isWeb}
+          onCountChange={setDoneCount}
+        />
+      )}
+
+      <Toast message={toast?.message ?? ''} visible={!!toast} type={toast?.type ?? 'info'} />
     </SafeAreaView>
   );
 }
